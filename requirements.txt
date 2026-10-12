@@ -1,0 +1,5 @@
+google-genai
+pdfplumber
+python-dotenv
+pydantic
+streamlit
