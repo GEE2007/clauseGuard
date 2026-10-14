@@ -68,18 +68,6 @@ CONTRACT:
     
     try:
         response = client.models.generate_content(
-            model=MODEL,
-            contents=prompt,
-            config={
-                "response_mime_type": "application/json",
-                "response_schema": RiskFinding,
-            },
-        )
-    except Exception as error:
-        print(f"Primary model failed: {error}")
-        print(f"Trying fallback model: {FALLBACK_MODEL}")
-
-        response = client.models.generate_content(
             model=FALLBACK_MODEL,
             contents=prompt,
             config={
@@ -87,6 +75,26 @@ CONTRACT:
                 "response_schema": RiskFinding,
             },
         )
+    
+    except Exception as error:
+        print(f"Primary model failed: {error}")
+        print(f"Trying fallback model: {FALLBACK_MODEL}")
+
+        try:
+            response = client.models.generate_content(
+                model=FALLBACK_MODEL,
+                contents=prompt,
+                config={
+                    "response_mime_type": "application/json",
+                    "response_schema": RiskFinding,
+                },
+            )
+        except Exception as fallback_error:
+            raise RuntimeError(
+                "Contract analysis failed: both Gemini models are unavailable. "
+                "Please try again later."
+            ) from fallback_error
+
 
     return response.parsed
 
@@ -107,25 +115,69 @@ def verify_quote(pages: list[dict], finding: RiskFinding) -> bool:
     return normalize(finding.quote) in normalize(page_text)
 
 
+
+def get_severity_number(finding):
+    severity_order = {
+        "high": 0,
+        "medium": 1,
+        "low": 2
+    }
+    return severity_order[finding["severity"]]
+
+
+
+def build_scorecard(findings: list[dict]) -> dict:
+    detected = []
+
+    for finding in findings:
+        if finding["found"] and finding.get("quote_verified", False):
+            detected.append(finding)
+
+    detected.sort(key=get_severity_number)
+
+    if len(detected) == 0:
+        overall_risk = "no_findings"
+    else:
+        overall_risk = detected[0]["severity"]
+
+    return {
+        "overall_risk": overall_risk,
+        "total_risks": len(detected),
+        "findings": detected
+    }
+
+
+
 if __name__ == "__main__":
     if len(sys.argv) < 2:
         sys.exit("Usage: python analyze.py path/to/contract.pdf")
 
     pages = extract_pages(sys.argv[1])
+
     if looks_scanned(pages):
         sys.exit("This looks like a scanned PDF. Only text-based PDFs are supported.")
 
+    findings = []
 
     
-for name, desc in RISK_CHECKS.items():
-    finding = check_risk(pages, name, desc)
+    for name, desc in RISK_CHECKS.items():
+        finding = check_risk(pages, name, desc)
+        verified = verify_quote(pages, finding)
 
-    print(f"\n=== {name.upper()} ===")
-    print(finding.model_dump_json(indent=2))
+        if finding.found and not verified:
+            print(f"WARNING: Quote verification failed for {name}")
 
-    if finding.found:
-        if verify_quote(pages, finding):
-            print("Quote verification: PASSED")
-        else:
-            print("Quote verification: FAILED — quote or page may be incorrect")
+        findings.append({
+            "risk": name,
+            **finding.model_dump(),
+            "quote_verified": verified
+        })
+    scorecard = build_scorecard(findings)
 
+    print("\n=== CLAUSEGUARD SCORECARD ===")
+    print(scorecard)
+
+    scorecard = build_scorecard(findings)
+
+    print("\n=== CLAUSEGUARD SCORECARD ===")
+    print(scorecard)
