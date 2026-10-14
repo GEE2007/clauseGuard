@@ -1,4 +1,4 @@
-"""Day 1 + Day 3: ask Gemini one risk question about a contract, get JSON back.
+"""Analyze a contract PDF for potential risks.
 
 Usage:
     python analyze.py path/to/contract.pdf
@@ -12,13 +12,13 @@ from google import genai
 from pydantic import BaseModel
 
 from extract import extract_pages, looks_scanned
-
+import re
 load_dotenv()
 
 # Model names change over time. If this one errors, check AI Studio for the
 # current fast model and update it here.
 MODEL = "gemini-3.8-flash"
-
+FALLBACK_MODEL = "gemini-3.5-flash"
 client = genai.Client(api_key=os.environ["GEMINI_API_KEY"])
 
 
@@ -65,15 +65,46 @@ Rules:
 CONTRACT:
 {contract_text}
 """
-    response = client.models.generate_content(
-        model=MODEL,
-        contents=prompt,
-        config={
-            "response_mime_type": "application/json",
-            "response_schema": RiskFinding,
-        },
-    )
+    
+    try:
+        response = client.models.generate_content(
+            model=MODEL,
+            contents=prompt,
+            config={
+                "response_mime_type": "application/json",
+                "response_schema": RiskFinding,
+            },
+        )
+    except Exception as error:
+        print(f"Primary model failed: {error}")
+        print(f"Trying fallback model: {FALLBACK_MODEL}")
+
+        response = client.models.generate_content(
+            model=FALLBACK_MODEL,
+            contents=prompt,
+            config={
+                "response_mime_type": "application/json",
+                "response_schema": RiskFinding,
+            },
+        )
+
     return response.parsed
+
+
+def verify_quote(pages: list[dict], finding: RiskFinding) -> bool:
+    """Check whether the reported quote appears on the reported page."""
+    if not finding.found:
+        return True
+
+    page_text = next(
+        (p["text"] for p in pages if p["page"] == finding.page),
+        "",
+    )
+
+    # Ignore differences in spaces and line breaks.
+    normalize = lambda text: re.sub(r"\s+", " ", text).strip()
+
+    return normalize(finding.quote) in normalize(page_text)
 
 
 if __name__ == "__main__":
@@ -84,7 +115,17 @@ if __name__ == "__main__":
     if looks_scanned(pages):
         sys.exit("This looks like a scanned PDF. Only text-based PDFs are supported.")
 
-    for name, desc in RISK_CHECKS.items():
-        finding = check_risk(pages, name, desc)
-        print(f"\n=== {name.upper()} ===")
-        print(finding.model_dump_json(indent=2))
+
+    
+for name, desc in RISK_CHECKS.items():
+    finding = check_risk(pages, name, desc)
+
+    print(f"\n=== {name.upper()} ===")
+    print(finding.model_dump_json(indent=2))
+
+    if finding.found:
+        if verify_quote(pages, finding):
+            print("Quote verification: PASSED")
+        else:
+            print("Quote verification: FAILED — quote or page may be incorrect")
+
