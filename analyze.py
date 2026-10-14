@@ -4,17 +4,18 @@ Usage:
     python analyze.py path/to/contract.pdf
 """
 import os
+import re
 import sys
+import time
 from typing import Literal
 
 from dotenv import load_dotenv
 from google import genai
+from google.genai import errors
 from pydantic import BaseModel
 
 from extract import extract_pages, looks_scanned
-import re
-import time
-from google.genai import errors
+
 load_dotenv()
 
 # Model names change over time. If this one errors, check AI Studio for the
@@ -48,10 +49,11 @@ RISK_CHECKS = {
 }
 
 
+
 def check_risk(pages: list[dict], risk_name: str, description: str) -> RiskFinding:
-    # A 20-page contract fits in the context window, so for now we send all of it
-    # with page markers. Later: retrieve only relevant chunks (RAG) per risk type.
-    contract_text = "\n\n".join(f"[PAGE {p['page']}]\n{p['text']}" for p in pages)
+    contract_text = "\n\n".join(
+        f"[PAGE {p['page']}]\n{p['text']}" for p in pages
+    )
 
     prompt = f"""You are reviewing a contract for risks on behalf of the weaker party
 (a freelancer or tenant). Check ONLY for this risk: {risk_name}.
@@ -67,22 +69,7 @@ Rules:
 CONTRACT:
 {contract_text}
 """
-    
-    try:
-        response = client.models.generate_content(
-            model=MODEL,
-            contents=prompt,
-            config={
-                "response_mime_type": "application/json",
-                "response_schema": RiskFinding,
-            },
-        )
-    
-    except Exception as error:
-        print(f"Primary model failed: {error}")
-        print(f"Trying fallback model: {FALLBACK_MODEL}")
 
-        
     try:
         response = client.models.generate_content(
             model=MODEL,
@@ -115,9 +102,8 @@ CONTRACT:
                 "Please try again later."
             ) from fallback_error
 
-
-
     return response.parsed
+
 
 
 def verify_quote(pages: list[dict], finding: RiskFinding) -> bool:
