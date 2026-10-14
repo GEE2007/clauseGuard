@@ -13,6 +13,8 @@ from pydantic import BaseModel
 
 from extract import extract_pages, looks_scanned
 import re
+import time
+from google.genai import errors
 load_dotenv()
 
 # Model names change over time. If this one errors, check AI Studio for the
@@ -68,7 +70,7 @@ CONTRACT:
     
     try:
         response = client.models.generate_content(
-            model=FALLBACK_MODEL,
+            model=MODEL,
             contents=prompt,
             config={
                 "response_mime_type": "application/json",
@@ -80,6 +82,23 @@ CONTRACT:
         print(f"Primary model failed: {error}")
         print(f"Trying fallback model: {FALLBACK_MODEL}")
 
+        
+    try:
+        response = client.models.generate_content(
+            model=MODEL,
+            contents=prompt,
+            config={
+                "response_mime_type": "application/json",
+                "response_schema": RiskFinding,
+                "temperature": 0,
+            },
+        )
+
+    except errors.ServerError as error:
+        print(f"Primary model failed: {error}")
+        print(f"Waiting 5 seconds before trying {FALLBACK_MODEL}...")
+        time.sleep(5)
+
         try:
             response = client.models.generate_content(
                 model=FALLBACK_MODEL,
@@ -87,13 +106,15 @@ CONTRACT:
                 config={
                     "response_mime_type": "application/json",
                     "response_schema": RiskFinding,
+                    "temperature": 0,
                 },
             )
-        except Exception as fallback_error:
+        except errors.ServerError as fallback_error:
             raise RuntimeError(
                 "Contract analysis failed: both Gemini models are unavailable. "
                 "Please try again later."
             ) from fallback_error
+
 
 
     return response.parsed
@@ -116,13 +137,15 @@ def verify_quote(pages: list[dict], finding: RiskFinding) -> bool:
 
 
 
+
 def get_severity_number(finding):
     severity_order = {
         "high": 0,
         "medium": 1,
         "low": 2
     }
-    return severity_order[finding["severity"]]
+    return severity_order.get(finding["severity"], 99)
+
 
 
 
@@ -160,22 +183,23 @@ if __name__ == "__main__":
     findings = []
 
     
-    for name, desc in RISK_CHECKS.items():
-        finding = check_risk(pages, name, desc)
-        verified = verify_quote(pages, finding)
+    
+    try:
+        for name, desc in RISK_CHECKS.items():
+            finding = check_risk(pages, name, desc)
+            verified = verify_quote(pages, finding)
 
-        if finding.found and not verified:
-            print(f"WARNING: Quote verification failed for {name}")
+            if finding.found and not verified:
+                print(f"WARNING: Quote verification failed for {name}")
 
-        findings.append({
-            "risk": name,
-            **finding.model_dump(),
-            "quote_verified": verified
-        })
-    scorecard = build_scorecard(findings)
+            findings.append({
+                "risk": name,
+                **finding.model_dump(),
+                "quote_verified": verified
+            })
 
-    print("\n=== CLAUSEGUARD SCORECARD ===")
-    print(scorecard)
+    except RuntimeError as error:
+        sys.exit(str(error))
 
     scorecard = build_scorecard(findings)
 
