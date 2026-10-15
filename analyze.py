@@ -7,6 +7,8 @@ import os
 import re
 import sys
 import time
+import hashlib
+from pathlib import Path
 from typing import Literal
 
 from dotenv import load_dotenv
@@ -24,6 +26,8 @@ MODEL = "gemini-3.8-flash"
 FALLBACK_MODEL = "gemini-3.5-flash"
 client = genai.Client(api_key=os.environ["GEMINI_API_KEY"])
 
+CACHE_VERSION = "v1"
+CACHE_DIR = Path(__file__).resolve().parent / ".clauseguard_cache"
 
 class RiskFinding(BaseModel):
     found: bool
@@ -78,6 +82,38 @@ def generate_with_retries(model: str, prompt: str):
             )
             time.sleep(wait)
 
+def get_cache_path(prompt: str) -> Path:
+    """Create a unique cache filename for this analysis request."""
+    cache_input = f"{CACHE_VERSION}\n{MODEL}\n{FALLBACK_MODEL}\n{prompt}"
+
+    cache_key = hashlib.sha256(
+        cache_input.encode("utf-8")
+    ).hexdigest()
+
+    return CACHE_DIR / f"{cache_key}.json"
+
+
+def load_cached_finding(path: Path) -> RiskFinding | None:
+    """Load a cached finding, or return None if no valid cache exists."""
+    try:
+        return RiskFinding.model_validate_json(
+            path.read_text(encoding="utf-8")
+        )
+    except (OSError, ValueError):
+        return None
+
+
+def save_cached_finding(path: Path, finding: RiskFinding) -> None:
+    """Save a successful finding to disk."""
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(
+            finding.model_dump_json(indent=2),
+            encoding="utf-8",
+        )
+    except OSError as error:
+        print(f"Warning: could not save cache: {error}")
+
 
 def check_risk(pages: list[dict], risk_name: str, description: str) -> RiskFinding:
     contract_text = "\n\n".join(
@@ -98,6 +134,14 @@ Rules:
 CONTRACT:
 {contract_text}
 """
+    cache_path = get_cache_path(prompt)
+    cached_finding = load_cached_finding(cache_path)
+
+    if cached_finding is not None:
+        print(f"Cache hit: {risk_name}")
+        return cached_finding
+
+    print(f"Cache miss: {risk_name}. Calling Gemini...")
     try:
         response = generate_with_retries(MODEL, prompt)
 
@@ -117,7 +161,9 @@ CONTRACT:
                 "unavailable after retries. Please try again later."
             ) from fallback_error
 
-    return response.parsed
+    finding = response.parsed
+    save_cached_finding(cache_path, finding)
+    return finding
 
 
 
