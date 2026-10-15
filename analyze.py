@@ -49,6 +49,35 @@ RISK_CHECKS = {
 }
 
 
+def generate_with_retries(model: str, prompt: str):
+    """Retry temporary Gemini server failures with increasing delays."""
+    delays = [5, 10, 20]
+
+    for attempt in range(len(delays) + 1):
+        try:
+            return client.models.generate_content(
+                model=model,
+                contents=prompt,
+                config={
+                    "response_mime_type": "application/json",
+                    "response_schema": RiskFinding,
+                    "temperature": 0,
+                },
+            )
+
+        except errors.ServerError:
+            # No more retries after the fourth attempt.
+            if attempt == len(delays):
+                raise
+
+            wait = delays[attempt]
+            print(
+                f"{model} temporarily unavailable. "
+                f"Retrying in {wait}s "
+                f"(retry {attempt + 1}/{len(delays)})..."
+            )
+            time.sleep(wait)
+
 
 def check_risk(pages: list[dict], risk_name: str, description: str) -> RiskFinding:
     contract_text = "\n\n".join(
@@ -69,40 +98,27 @@ Rules:
 CONTRACT:
 {contract_text}
 """
-
     try:
-        response = client.models.generate_content(
-            model=MODEL,
-            contents=prompt,
-            config={
-                "response_mime_type": "application/json",
-                "response_schema": RiskFinding,
-                "temperature": 0,
-            },
-        )
+        response = generate_with_retries(MODEL, prompt)
 
-    except errors.ServerError as error:
-        print(f"Primary model failed: {error}")
-        print(f"Waiting 5 seconds before trying {FALLBACK_MODEL}...")
-        time.sleep(5)
+    except errors.ServerError as primary_error:
+        print(
+            f"Primary model {MODEL} failed after retries: "
+            f"{primary_error}"
+        )
+        print(f"Trying fallback model {FALLBACK_MODEL}...")
 
         try:
-            response = client.models.generate_content(
-                model=FALLBACK_MODEL,
-                contents=prompt,
-                config={
-                    "response_mime_type": "application/json",
-                    "response_schema": RiskFinding,
-                    "temperature": 0,
-                },
-            )
+            response = generate_with_retries(FALLBACK_MODEL, prompt)
+
         except errors.ServerError as fallback_error:
             raise RuntimeError(
-                "Contract analysis failed: both Gemini models are unavailable. "
-                "Please try again later."
+                "Contract analysis failed: both Gemini models remained "
+                "unavailable after retries. Please try again later."
             ) from fallback_error
 
     return response.parsed
+
 
 
 
