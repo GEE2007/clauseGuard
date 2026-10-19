@@ -287,11 +287,103 @@ def build_scorecard(findings: list[dict]) -> dict:
 
 
 
+def run_analysis(
+    pages: list[dict],
+    context_chunks_by_risk: dict[str, list[dict]] | None = None,
+) -> list[dict]:
+    """Run risk analysis across all RISK_CHECKS in full-contract or retrieval mode.
+
+    Parameters
+    ----------
+    pages : list[dict]
+        Extracted pages from the contract.
+    context_chunks_by_risk : dict[str, list[dict]] | None
+        If provided, maps risk name to retrieved context chunks (Retrieval Mode).
+        If None, passes context_chunks=None to evaluate against the entire contract (Full-Contract Mode).
+
+    Returns
+    -------
+    list[dict]
+        List of findings, each enriched with 'risk', 'quote_verified', and 'context_chars'.
+    """
+    findings = []
+    for name, desc in RISK_CHECKS.items():
+        context = context_chunks_by_risk.get(name) if context_chunks_by_risk else None
+
+        # Measure the exact context size passed to the prompt
+        if context is None:
+            contract_text = "\n\n".join(f"[PAGE {p['page']}]\n{p['text']}" for p in pages)
+        else:
+            contract_text = "\n\n".join(
+                f"[SECTION PAGES {chunk['pages']}]\n{chunk['text']}" for chunk in context
+            )
+        context_chars = len(contract_text)
+
+        finding = check_risk(pages, name, desc, context_chunks=context)
+        verified = verify_quote(pages, finding)
+
+        if finding.found and not verified:
+            print(f"WARNING: Quote verification failed for {name}")
+
+        findings.append({
+            "risk": name,
+            **finding.model_dump(),
+            "quote_verified": verified,
+            "context_chars": context_chars,
+        })
+    return findings
+
+
+def format_comparison(full_findings: list[dict], rag_findings: list[dict]) -> str:
+    """Format side-by-side comparison of full-contract vs retrieval mode findings."""
+    lines = [
+        "",
+        "=" * 92,
+        "CLAUSEGUARD DAY 3: FULL-CONTRACT VS RETRIEVAL MODE COMPARISON",
+        "=" * 92,
+        f"{'Risk Category':15s} | {'Mode':14s} | {'Found':5s} | {'Severity':8s} | {'Page':4s} | {'Verified':8s} | {'Context Chars':13s} | {'Reduction':9s}",
+        "-" * 92,
+    ]
+
+    rag_by_risk = {f["risk"]: f for f in rag_findings}
+
+    for full in full_findings:
+        name = full["risk"]
+        rag = rag_by_risk.get(name, {})
+
+        full_chars = full.get("context_chars", 0)
+        rag_chars = rag.get("context_chars", 0)
+        reduction_str = f"{(1 - rag_chars / full_chars) * 100:.1f}%" if full_chars > 0 else "N/A"
+
+        # Full Contract row
+        lines.append(
+            f"{name:15s} | {'Full Contract':14s} | {str(full.get('found')):5s} | {full.get('severity', 'none'):8s} | "
+            f"{full.get('page', 0):4d} | {str(full.get('quote_verified')):8s} | {full_chars:13,d} | {'-':9s}"
+        )
+        # Retrieval row
+        lines.append(
+            f"{'':15s} | {'Retrieval':14s} | {str(rag.get('found')):5s} | {rag.get('severity', 'none'):8s} | "
+            f"{rag.get('page', 0):4d} | {str(rag.get('quote_verified')):8s} | {rag_chars:13,d} | {reduction_str:9s}"
+        )
+        lines.append("-" * 92)
+
+    return "\n".join(lines)
+
+
 if __name__ == "__main__":
     if len(sys.argv) < 2:
-        sys.exit("Usage: python analyze.py path/to/contract.pdf")
+        sys.exit("Usage: python analyze.py path/to/contract.pdf [--compare]")
 
-    pages = extract_pages(sys.argv[1])
+    # Parse arguments
+    args = sys.argv[1:]
+    compare_mode = "--compare" in args
+    pdf_args = [arg for arg in args if arg != "--compare"]
+
+    if not pdf_args:
+        sys.exit("Usage: python analyze.py path/to/contract.pdf [--compare]")
+
+    pdf_path = pdf_args[0]
+    pages = extract_pages(pdf_path)
 
     if looks_scanned(pages):
         sys.exit("This looks like a scanned PDF. Only text-based PDFs are supported.")
@@ -314,34 +406,26 @@ if __name__ == "__main__":
         for query, hits in retrieved_by_query.items()
     }
 
-    findings = []
-
     try:
-        for name, desc in RISK_CHECKS.items():
-            # Pass the retrieved chunks for this risk so Gemini sees only the
-            # most relevant sections.  The full-contract baseline path inside
-            # check_risk() (context_chunks=None) is preserved for comparison.
-            context = retrieved.get(name)
-            finding = check_risk(pages, name, desc, context_chunks=context)
+        if compare_mode:
+            print("\n=== RUNNING MODE 1: FULL CONTRACT BASELINE ===")
+            full_findings = run_analysis(pages, context_chunks_by_risk=None)
 
-            # verify_quote always uses the original extracted pages so that
-            # multi-page chunks (where finding.page may be an interior page)
-            # are checked correctly.
-            verified = verify_quote(pages, finding)
+            print("\n=== RUNNING MODE 2: RETRIEVAL (RAG) ===")
+            rag_findings = run_analysis(pages, context_chunks_by_risk=retrieved)
 
-            if finding.found and not verified:
-                print(f"WARNING: Quote verification failed for {name}")
+            print(format_comparison(full_findings, rag_findings))
 
-            findings.append({
-                "risk": name,
-                **finding.model_dump(),
-                "quote_verified": verified,
-            })
+            print("\n=== FULL CONTRACT SCORECARD ===")
+            print(build_scorecard(full_findings))
+
+            print("\n=== RETRIEVAL SCORECARD ===")
+            print(build_scorecard(rag_findings))
+        else:
+            findings = run_analysis(pages, context_chunks_by_risk=retrieved)
+            scorecard = build_scorecard(findings)
+            print("\n=== CLAUSEGUARD SCORECARD ===")
+            print(scorecard)
 
     except RuntimeError as error:
         sys.exit(str(error))
-
-    scorecard = build_scorecard(findings)
-
-    print("\n=== CLAUSEGUARD SCORECARD ===")
-    print(scorecard)
