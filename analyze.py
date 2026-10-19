@@ -16,12 +16,12 @@ from google import genai
 from google.genai import errors
 from pydantic import BaseModel
 
-from extract import extract_pages, looks_scanned
+from extract import extract_pages, looks_scanned, chunk_pages
+from retrieve import retrieve_chunks
 
 load_dotenv()
 
-# Model names change over time. If this one errors, check AI Studio for the
-# current fast model and update it here.
+
 MODEL = "gemini-3.8-flash"
 FALLBACK_MODEL = "gemini-3.5-flash"
 client = genai.Client(api_key=os.environ["GEMINI_API_KEY"])
@@ -37,20 +37,51 @@ class RiskFinding(BaseModel):
     explanation: str    # plain-language reason, 1-2 sentences
 
 
-# The fixed checklist. Start with ONE (termination), get it reliable,
-# then uncomment/add the rest.
+
 RISK_CHECKS = {
-    "termination": "How either party can end the contract: notice period, "
-                   "termination for convenience, penalties for leaving early. "
-                   "Flag it if the window is unclear, one-sided, or very short.",
-    # "liability": "Limitation of liability. Flag unlimited liability or one-sided caps.",
-    # "auto_renewal": "Automatic renewal clauses and how hard it is to cancel.",
-    # "payment_terms": "Payment deadlines, late fees, and conditions for non-payment.",
-    # "ip_ownership": "Who owns the work/IP created. Flag overly broad assignment.",
-    # "non_compete": "Non-compete or exclusivity restrictions.",
-    # "indemnity": "Indemnification obligations. Flag one-sided or unlimited.",
-    # "dispute_resolution": "Arbitration, jurisdiction, governing law.",
+    "termination": (
+        "How either party can end the contract: notice period, "
+        "termination for convenience, penalties for leaving early. "
+        "Flag it if the window is unclear, one-sided, or very short."
+    ),
+    "liability": (
+        "Limitation of liability. Flag unlimited liability, "
+        "disproportionately high liability, or a liability cap "
+        "that protects only one party."
+    ),
+    "auto_renewal": (
+        "Automatic renewal clauses and cancellation requirements. "
+        "Flag automatic renewal with a very short cancellation window, "
+        "unclear renewal terms, or renewal that strongly favors one party."
+    ),
+    "payment_terms": (
+        "Payment deadlines, late fees, deductions, and withholding. "
+        "Flag unclear payment deadlines, excessive late fees, "
+        "unilateral payment withholding, or terms that unfairly delay payment."
+    ),
 }
+
+
+RETRIEVAL_QUERIES: dict[str, str] = {
+    "termination": (
+        "How can either party terminate or cancel the contract, "
+        "and what notice period or penalties apply?"
+    ),
+    "liability": (
+        "What clauses limit liability, damages, warranties, or indemnification?"
+    ),
+    "auto_renewal": (
+    "Does the contract automatically renew or extend after its initial "
+    "term or expiration? Look for renewal periods, extensions of the "
+    "agreement term, evergreen clauses, non-renewal notice deadlines, "
+    "and clauses requiring either party to opt out of renewal."
+    ),
+    "payment_terms": (
+        "What are the payment deadlines, deposits, late fees, "
+        "and payment withholding terms?"
+    ),
+}
+
 
 
 def generate_with_retries(model: str, prompt: str):
@@ -115,10 +146,24 @@ def save_cached_finding(path: Path, finding: RiskFinding) -> None:
         print(f"Warning: could not save cache: {error}")
 
 
-def check_risk(pages: list[dict], risk_name: str, description: str) -> RiskFinding:
-    contract_text = "\n\n".join(
-        f"[PAGE {p['page']}]\n{p['text']}" for p in pages
-    )
+
+def check_risk(
+    pages: list[dict],
+    risk_name: str,
+    description: str,
+    context_chunks: list[dict] | None = None,
+) -> RiskFinding:
+    if context_chunks is None:
+        # Baseline: send the full contract
+        contract_text = "\n\n".join(
+            f"[PAGE {p['page']}]\n{p['text']}" for p in pages
+        )
+    else:
+        # Retrieval mode: send only the relevant chunks
+        contract_text = "\n\n".join(
+            f"[SECTION PAGES {chunk['pages']}]\n{chunk['text']}"
+            for chunk in context_chunks
+        )
 
     prompt = f"""You are reviewing a contract for risks on behalf of the weaker party
 (a freelancer or tenant). Check ONLY for this risk: {risk_name}.
@@ -127,16 +172,28 @@ What to look for: {description}
 
 Rules:
 - Quote the contract text EXACTLY. Never invent or paraphrase the quote.
-- Use the [PAGE n] markers to report the page number.
-- If the clause does not exist, set found=false, severity="none", page=0.
+- Each section is labelled with the PDF page or pages it spans. A chunk
+  labelled [SECTION PAGES [3, 4]] may contain text from page 3, page 4,
+  or both.  Read the surrounding text to determine which page the quoted
+  passage actually appears on.
+- Return the exact PDF page number that contains the quoted text.  Do not
+  assume the first page listed for a chunk is the page of the quote.
+- If the clause does not exist in the provided context, set found=false, severity="none", page=0.
 - Keep the explanation to 1-2 plain-language sentences.
+- Do not infer a contractual consequence that the text does not explicitly
+  establish. For example, permission to cancel "at any time by giving
+  written notice" does not by itself mean cancellation requires no advance
+  notice. If the contract does not specify a notice period, say that the
+  notice period is unspecified.
+- Distinguish the exact contract wording from your interpretation. Base every
+  risk explanation on the provided text, and do not invent missing terms.
 
-CONTRACT:
+CONTRACT CONTEXT:
 {contract_text}
 """
+
     cache_path = get_cache_path(prompt)
     cached_finding = load_cached_finding(cache_path)
-
     if cached_finding is not None:
         print(f"Cache hit: {risk_name}")
         return cached_finding
@@ -144,26 +201,37 @@ CONTRACT:
     print(f"Cache miss: {risk_name}. Calling Gemini...")
     try:
         response = generate_with_retries(MODEL, prompt)
+    except errors.ClientError as primary_error:
+        if getattr(primary_error, "code", None) != 429:
+            raise
 
+        raise RuntimeError(
+            "Gemini API quota exhausted (HTTP 429). "
+            "Please wait for the quota to reset or check your API limits."
+        ) from primary_error
     except errors.ServerError as primary_error:
-        print(
-            f"Primary model {MODEL} failed after retries: "
-            f"{primary_error}"
-        )
+        print(f"Primary model {MODEL} failed after retries: {primary_error}")
         print(f"Trying fallback model {FALLBACK_MODEL}...")
-
         try:
             response = generate_with_retries(FALLBACK_MODEL, prompt)
-
         except errors.ServerError as fallback_error:
             raise RuntimeError(
                 "Contract analysis failed: both Gemini models remained "
                 "unavailable after retries. Please try again later."
             ) from fallback_error
+        except errors.ClientError as fallback_error:
+            if getattr(fallback_error, "code", None) == 429:
+                raise RuntimeError(
+                    "Gemini API quota exhausted on the fallback model. "
+                    "Please wait for the quota to reset or check your API limits."
+                ) from fallback_error
+            raise
+
 
     finding = response.parsed
     save_cached_finding(cache_path, finding)
     return finding
+
 
 
 
@@ -228,13 +296,37 @@ if __name__ == "__main__":
     if looks_scanned(pages):
         sys.exit("This looks like a scanned PDF. Only text-based PDFs are supported.")
 
+    # -----------------------------------------------------------------------
+    # Retrieval: chunk the contract once, then embed + index once for all
+    # risk queries.  retrieve_chunks() loads the model and builds the FAISS
+    # index a single time regardless of how many queries are passed.
+    # -----------------------------------------------------------------------
+    chunks = chunk_pages(pages)
+
+    # Map every risk name to its retrieval query and fetch top-4 chunks per
+    # query in one call.  The returned dict is keyed by query string.
+    query_to_risk: dict[str, str] = {q: name for name, q in RETRIEVAL_QUERIES.items()}
+    retrieved_by_query = retrieve_chunks(chunks, list(RETRIEVAL_QUERIES.values()), top_k=4)
+
+    # Re-key by risk name for convenient lookup in the loop below.
+    retrieved: dict[str, list[dict]] = {
+        query_to_risk[query]: hits
+        for query, hits in retrieved_by_query.items()
+    }
+
     findings = []
 
-    
-    
     try:
         for name, desc in RISK_CHECKS.items():
-            finding = check_risk(pages, name, desc)
+            # Pass the retrieved chunks for this risk so Gemini sees only the
+            # most relevant sections.  The full-contract baseline path inside
+            # check_risk() (context_chunks=None) is preserved for comparison.
+            context = retrieved.get(name)
+            finding = check_risk(pages, name, desc, context_chunks=context)
+
+            # verify_quote always uses the original extracted pages so that
+            # multi-page chunks (where finding.page may be an interior page)
+            # are checked correctly.
             verified = verify_quote(pages, finding)
 
             if finding.found and not verified:
@@ -243,7 +335,7 @@ if __name__ == "__main__":
             findings.append({
                 "risk": name,
                 **finding.model_dump(),
-                "quote_verified": verified
+                "quote_verified": verified,
             })
 
     except RuntimeError as error:

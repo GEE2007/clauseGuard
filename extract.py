@@ -23,27 +23,52 @@ def extract_pages(pdf_path: str) -> list[dict]:
 # Heading detection
 # ---------------------------------------------------------------------------
 
-# Matches numbered section headings in the forms observed in the sample PDF:
+# Matches numbered section headings in the forms observed across sample PDFs.
 #
+# Three alternating branches cover the observed formats:
+#
+# Branch 1 – dot notation (example.pdf):
 #   "1. 1. Parties"          – number repeated after a dot-space
 #   "3.3. Timeline …"        – sub-number immediately after the dot
-#   "8. 8. Cancellation …"   – same as first but with a space before the repeat
+#   "8. 8. Cancellation …"   – same, with a space before the repeated number
 #   "11.11. Portfolio …"     – two-digit sub-number
 #   "17. Disclaimer"         – plain  N. Title
 #
-# Breakdown of the pattern (applied to one stripped line):
+#   Pattern:  ^\d+\.(?:\d+\.)?\s+(?:\d+\.\s*)?\S
+#   ^            start of stripped line
+#   \d+          one or more digits (the section number)
+#   \.           literal dot after the first number
+#   (?:\d+\.)?   optional sub-number digits+dot  (e.g. the "3." in "3.3.")
+#   \s+          required whitespace
+#   (?:\d+\.\s*)?optional repeated "N." (the second "1." in "1. 1. Parties")
+#   \S           at least one non-whitespace char (rejects bare "3.")
+# Branch 2 – paren notation (Model-Contract-Freelance.pdf):
+#   "2) SCOPE OF WORK"
+#   "3) PAYMENT"
 #
-#   ^             → must start at the very beginning of the line
-#   \d+           → one or more digits (section number: 1, 3, 8, 11, 17 …)
-#   \.            → literal dot after the first number
-#   (?:\d+\.)?    → optional extra digits+dot for sub-numbers (e.g. "3.3.")
-#   \s+           → required whitespace separating the number block from what follows
-#   (?:\d+\.\s*)? → optional repeated "N." for the duplicated-number format
-#                    (e.g. the second "1." in "1. 1. Parties"), then optional spaces
-#   \S            → at least one non-whitespace char must follow, so a bare
-#                    floating number like "3." on its own line is NOT a heading
+#   Pattern:  ^\d+\)\s+\S
+#   ^            start of stripped line
+#   \d+          one or more digits
+#   \)           literal closing parenthesis
+#   \s+          required whitespace
+#   \S           at least one non-whitespace title char (rejects bare "2)")
+#
+# Branch 3 – all-caps keyword with colon (Model-Contract-Freelance.pdf):
+#   "OPTIONAL: LATE PAYMENT"
+#   "OPTIONAL: DURATION, MODIFICATION, OR TERMINATION OF AGREEMENT"
+#
+#   Pattern:  ^[A-Z]{2,}:\s+\S
+#   ^            start of stripped line
+#   [A-Z]{2,}    two or more uppercase ASCII letters  (e.g. OPTIONAL, NOTE)
+#                the {2,} floor avoids matching single-letter abbreviations
+#   :            literal colon
+#   \s+          required whitespace (rejects "OPTIONAL:" with nothing after)
+#   \S           at least one non-whitespace title char
+#
 _HEADING_RE = re.compile(
-    r"^\d+\.(?:\d+\.)?\s+(?:\d+\.\s*)?\S"
+    r"^\d+\.(?:\d+\.)?\s+(?:\d+\.\s*)?\S"   # branch 1: N. or N.N. notation
+    r"|^\d+\)\s+\S"                           # branch 2: N) notation
+    r"|^[A-Z]{2,}:\s+\S"                     # branch 3: KEYWORD: notation
 )
 
 

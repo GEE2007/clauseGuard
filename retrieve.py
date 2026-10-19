@@ -1,53 +1,73 @@
 from extract import extract_pages, chunk_pages
 from sentence_transformers import SentenceTransformer
-from sklearn.metrics.pairwise import cosine_similarity
 import faiss
 import numpy as np
-pdf_path = "sample_contracts/example.pdf"
-
-pages = extract_pages(pdf_path)
-chunks = chunk_pages(pages)
-
-model = SentenceTransformer("all-MiniLM-L6-v2")
 
 
-# Convert every chunk into a vector
-chunk_texts = [chunk["text"] for chunk in chunks]
-embeddings = model.encode(chunk_texts)
+def retrieve_chunks(
+    chunks: list[dict],
+    queries: list[str],
+    top_k: int = 4,
+) -> dict[str, list[dict]]:
+    """Return the top matching contract chunks for each query."""
+    if not chunks:
+        return {query: [] for query in queries}
 
-# FAISS expects float32 vectors
-embeddings = np.asarray(embeddings, dtype="float32")
+    model = SentenceTransformer("all-MiniLM-L6-v2")
 
-# Normalize vectors so inner product equals cosine similarity
-faiss.normalize_L2(embeddings)
+    # Embed the contract chunks once
+    chunk_texts = [chunk["text"] for chunk in chunks]
+    embeddings = model.encode(chunk_texts)
+    embeddings = np.asarray(embeddings, dtype="float32")
+    faiss.normalize_L2(embeddings)
 
-# Create an index for 384-dimensional vectors
-index = faiss.IndexFlatIP(embeddings.shape[1])
-index.add(embeddings)
+    # Build the FAISS index
+    index = faiss.IndexFlatIP(embeddings.shape[1])
+    index.add(embeddings)
 
-risk_queries = [
-    "Does this contract contain an automatic renewal clause?",
-    "What happens if either party terminates or cancels the contract?",
-    "Are there any limits on liability or damages?",
-    "What are the payment terms and late payment penalties?",
-]
+    results = {}
 
-for query in risk_queries:
-    # Encode and normalize the question
-    query_embedding = model.encode([query])
-    query_embedding = np.asarray(query_embedding, dtype="float32")
-    faiss.normalize_L2(query_embedding)
+    for query in queries:
+        query_embedding = model.encode([query])
+        query_embedding = np.asarray(query_embedding, dtype="float32")
+        faiss.normalize_L2(query_embedding)
 
-    # Search for the four most similar chunks
-    scores, indices = index.search(query_embedding, 4)
+        k = min(top_k, len(chunks))
+        scores, indices = index.search(query_embedding, k)
 
-    print(f"\n{'=' * 70}")
-    print(f"Risk query: {query}")
-    print("=" * 70)
+        results[query] = [
+            {
+                **chunks[int(idx)],
+                "similarity": float(score),
+            }
+            for score, idx in zip(scores[0], indices[0])
+            if idx >= 0
+        ]
 
-    for score, idx in zip(scores[0], indices[0]):
-        chunk = chunks[idx]
-        print(f"\nSimilarity: {score:.4f}")
-        print(f"Page: {chunk['page']}")
-        print(f"Pages: {chunk['pages']}")
-        print(f"Text: {chunk['text'][:500]}")
+    return results
+
+
+if __name__ == "__main__":
+    pdf_path = "sample_contracts/example.pdf"
+    pages = extract_pages(pdf_path)
+    chunks = chunk_pages(pages)
+
+    risk_queries = [
+        "Does this contract contain an automatic renewal clause?",
+        "What happens if either party terminates or cancels the contract?",
+        "Are there any limits on liability or damages?",
+        "What are the payment terms and late payment penalties?",
+    ]
+
+    results = retrieve_chunks(chunks, risk_queries)
+
+    for query, matches in results.items():
+        print(f"\n{'=' * 70}")
+        print(f"Risk query: {query}")
+        print("=" * 70)
+
+        for chunk in matches:
+            print(f"\nSimilarity: {chunk['similarity']:.4f}")
+            print(f"Page: {chunk['page']}")
+            print(f"Pages: {chunk['pages']}")
+            print(f"Text: {chunk['text'][:500]}")
