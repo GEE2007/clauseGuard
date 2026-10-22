@@ -1,5 +1,8 @@
+
 google-genai
 pdfplumber
 python-dotenv
 pydantic
 streamlit
+fastapi>=0.115.0
+

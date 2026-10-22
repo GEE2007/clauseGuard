@@ -24,7 +24,21 @@ load_dotenv()
 
 MODEL = "gemini-3.8-flash"
 FALLBACK_MODEL = "gemini-3.5-flash"
-client = genai.Client(api_key=os.environ["GEMINI_API_KEY"])
+_client: genai.Client | None = None
+
+
+def get_client() -> genai.Client:
+    """Lazily initialize and return the Gemini client."""
+    global _client
+    if _client is None:
+        api_key = os.environ.get("GEMINI_API_KEY")
+        if not api_key:
+            raise RuntimeError(
+                "GEMINI_API_KEY environment variable is not set. "
+                "Please set GEMINI_API_KEY to call the Gemini API."
+            )
+        _client = genai.Client(api_key=api_key)
+    return _client
 
 CACHE_VERSION = "v1"
 CACHE_DIR = Path(__file__).resolve().parent / ".clauseguard_cache"
@@ -90,7 +104,7 @@ def generate_with_retries(model: str, prompt: str):
 
     for attempt in range(len(delays) + 1):
         try:
-            return client.models.generate_content(
+            return get_client().models.generate_content(
                 model=model,
                 contents=prompt,
                 config={
@@ -331,6 +345,128 @@ def run_analysis(
             "quote_verified": verified,
             "context_chars": context_chars,
         })
+    return findings
+
+
+def build_fake_findings(
+    pages: list[dict],
+    context_chunks_by_risk: dict[str, list[dict]] | None = None,
+) -> list[dict]:
+    """Generate deterministic, synthetic findings for testing without Gemini calls.
+
+    These findings use synthetic fixtures for severities and explanations,
+    grounding quotes in actual extracted page text where possible for verification.
+    They do NOT represent genuine legal or risk assessments.
+    """
+    normalize = lambda text: re.sub(r"\s+", " ", text).strip()
+
+    # Pre-compute normalized page text lookup: page_num -> normalized text
+    page_texts: dict[int, str] = {
+        p["page"]: normalize(p.get("text", "")) for p in pages if p.get("page")
+    }
+
+    # Deterministic fixtures for testing (synthetic severities across test spectrum)
+    fixture_configs: dict[str, dict] = {
+        "termination": {"target_found": True, "target_severity": "high"},
+        "liability": {"target_found": True, "target_severity": "medium"},
+        "auto_renewal": {"target_found": True, "target_severity": "low"},
+        "payment_terms": {"target_found": False, "target_severity": "none"},
+    }
+
+    findings = []
+    for name in RISK_CHECKS.keys():
+        config = fixture_configs.get(
+            name, {"target_found": False, "target_severity": "none"}
+        )
+        context = context_chunks_by_risk.get(name) if context_chunks_by_risk else None
+
+        # Measure context size identically to run_analysis
+        if context is None:
+            contract_text = "\n\n".join(f"[PAGE {p['page']}]\n{p['text']}" for p in pages)
+        else:
+            contract_text = "\n\n".join(
+                f"[SECTION PAGES {chunk['pages']}]\n{chunk['text']}" for chunk in context
+            )
+        context_chars = len(contract_text)
+
+        found = False
+        severity = "none"
+        quote = ""
+        quote_page = 0
+        explanation = f"[SIMULATED] No risk detected for {name}."
+
+        if config["target_found"]:
+            candidate_chunks = context if context else []
+            candidate_found = False
+
+            # Search chunks for candidate sentences/clauses
+            for chunk in candidate_chunks:
+                chunk_text = chunk.get("text", "")
+                chunk_pages = chunk.get("pages", [])
+
+                # Split chunk text into candidate sentences or paragraphs
+                lines = [line.strip() for line in chunk_text.split("\n") if line.strip()]
+                for line in lines:
+                    # Look for substantial lines (> 25 chars) that are not bare headings
+                    if len(line) >= 25:
+                        norm_line = normalize(line)
+                        # Check each candidate page to determine exact page occurrence
+                        for p_num in chunk_pages:
+                            if p_num in page_texts and norm_line in page_texts[p_num]:
+                                quote = line
+                                quote_page = p_num
+                                candidate_found = True
+                                break
+                    if candidate_found:
+                        break
+                if candidate_found:
+                    break
+
+            # Fallback to searching pages directly if no candidate chunk quote matched
+            if not candidate_found:
+                for p in pages:
+                    p_num = p["page"]
+                    p_text = p.get("text", "")
+                    for line in [l.strip() for l in p_text.split("\n") if l.strip()]:
+                        if len(line) >= 25:
+                            quote = line
+                            quote_page = p_num
+                            candidate_found = True
+                            break
+                    if candidate_found:
+                        break
+
+            if candidate_found:
+                found = True
+                severity = config["target_severity"]
+                explanation = (
+                    f"[SIMULATED] Deterministic test finding for {name}. "
+                    f"Identified test clause on page {quote_page}."
+                )
+            else:
+                # If a valid quote could not be found, return a not-found result
+                found = False
+                severity = "none"
+                quote = ""
+                quote_page = 0
+                explanation = f"[SIMULATED] Could not extract quote; returning not-found for {name}."
+
+        finding_obj = RiskFinding(
+            found=found,
+            severity=severity,
+            quote=quote,
+            page=quote_page,
+            explanation=explanation,
+        )
+        verified = verify_quote(pages, finding_obj)
+
+        findings.append({
+            "risk": name,
+            **finding_obj.model_dump(),
+            "quote_verified": verified,
+            "context_chars": context_chars,
+        })
+
     return findings
 
 
