@@ -10,6 +10,7 @@ from typing import Literal
 
 from fastapi import FastAPI, File, HTTPException, Query, UploadFile, status
 from pydantic import BaseModel, Field
+from fastapi.middleware.cors import CORSMiddleware
 
 from extract import chunk_pages, extract_pages, looks_scanned
 from retrieve import retrieve_chunks
@@ -27,6 +28,14 @@ app = FastAPI(
         "semantic retrieval, and Gemini risk analysis (with offline fake mode for testing)."
     ),
     version="1.0.0",
+)
+
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=["http://localhost:5173"],
+    allow_credentials=True,
+    allow_methods=["*"],
+    allow_headers=["*"],
 )
 
 

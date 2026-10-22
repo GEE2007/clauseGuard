@@ -10,7 +10,7 @@ import FindingCard from '../components/FindingCard';
  */
 function AnalyzePage() {
   const [selectedFile, setSelectedFile] = useState(null);
-  const [fakeMode, setFakeMode] = useState(true); // Default to true so tests work without Gemini quota
+  const [fakeMode, setFakeMode] = useState(false); // Default to false for real Gemini analysis
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState(null);
   const [analysisResult, setAnalysisResult] = useState(null);
