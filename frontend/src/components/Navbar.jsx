@@ -1,27 +1,16 @@
 import React, { useState } from 'react';
-import { NavLink, Link, useNavigate } from 'react-router-dom';
-import { useAuth } from '../context/AuthContext';
+import { NavLink, Link } from 'react-router-dom';
 
 /**
  * Navbar Component
- * Editorial legal-tech navigation bar supporting routing, active state highlights,
- * mobile menu toggle, and honest authentication user dropdown states.
+ * Streamlined editorial legal-tech navigation bar supporting routing,
+ * active state highlights, and responsive mobile menu toggle.
  */
 function Navbar() {
-  const { currentUser, logout } = useAuth();
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
-  const [dropdownOpen, setDropdownOpen] = useState(false);
-  const navigate = useNavigate();
-
-  const handleLogout = () => {
-    logout();
-    setDropdownOpen(false);
-    navigate('/');
-  };
 
   const closeMobile = () => {
     setMobileMenuOpen(false);
-    setDropdownOpen(false);
   };
 
   return (
@@ -55,11 +44,12 @@ function Navbar() {
         {/* Primary Navigation Links */}
         <nav className={`nav-links ${mobileMenuOpen ? 'nav-mobile-open' : ''}`}>
           <NavLink
-            to="/dashboard"
+            to="/"
+            end
             className={({ isActive }) => `nav-item ${isActive ? 'nav-active' : ''}`}
             onClick={closeMobile}
           >
-            Dashboard
+            Home
           </NavLink>
           <NavLink
             to="/analyze"
@@ -69,72 +59,12 @@ function Navbar() {
             Analyze Contract
           </NavLink>
           <NavLink
-            to="/history"
-            className={({ isActive }) => `nav-item ${isActive ? 'nav-active' : ''}`}
-            onClick={closeMobile}
-          >
-            Analysis History
-          </NavLink>
-          <NavLink
             to="/about"
             className={({ isActive }) => `nav-item ${isActive ? 'nav-active' : ''}`}
             onClick={closeMobile}
           >
             About
           </NavLink>
-
-          {/* Authentication Actions */}
-          <div className="nav-auth-cluster">
-            {currentUser ? (
-              <div className="user-dropdown-container">
-                <button
-                  className="user-profile-btn"
-                  onClick={() => setDropdownOpen(!dropdownOpen)}
-                  aria-haspopup="true"
-                  aria-expanded={dropdownOpen}
-                >
-                  <span className="user-avatar-circle">{currentUser.initials}</span>
-                  <span className="user-name-label">{currentUser.name}</span>
-                  <span className="dropdown-caret">▾</span>
-                </button>
-
-                {dropdownOpen && (
-                  <div className="dropdown-flyout">
-                    <div className="dropdown-header">
-                      <span className="dropdown-email">{currentUser.email}</span>
-                      <span className="dropdown-session-note">Frontend Demo Session</span>
-                    </div>
-                    <div className="dropdown-divider" />
-                    <button
-                      className="dropdown-item"
-                      onClick={() => {
-                        setDropdownOpen(false);
-                        closeMobile();
-                        navigate('/dashboard');
-                      }}
-                    >
-                      Workspace Dashboard
-                    </button>
-                    <button
-                      className="dropdown-item dropdown-logout"
-                      onClick={handleLogout}
-                    >
-                      Sign Out
-                    </button>
-                  </div>
-                )}
-              </div>
-            ) : (
-              <div className="auth-action-buttons">
-                <Link to="/login" className="btn-nav-login" onClick={closeMobile}>
-                  Sign In
-                </Link>
-                <Link to="/signup" className="btn-nav-signup" onClick={closeMobile}>
-                  Create Account
-                </Link>
-              </div>
-            )}
-          </div>
         </nav>
       </div>
     </header>
@@ -142,4 +72,3 @@ function Navbar() {
 }
 
 export default Navbar;
-
