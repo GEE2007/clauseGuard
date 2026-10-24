@@ -18,6 +18,7 @@ from pydantic import BaseModel
 
 from extract import extract_pages, looks_scanned, chunk_pages
 from retrieve import retrieve_chunks
+import httpx
 
 load_dotenv()
 
@@ -99,7 +100,7 @@ RETRIEVAL_QUERIES: dict[str, str] = {
 
 
 def generate_with_retries(model: str, prompt: str):
-    """Retry temporary Gemini server failures with increasing delays."""
+    """Retry temporary Gemini server and network failures."""
     delays = [5, 10, 20]
 
     for attempt in range(len(delays) + 1):
@@ -114,14 +115,14 @@ def generate_with_retries(model: str, prompt: str):
                 },
             )
 
-        except errors.ServerError:
-            # No more retries after the fourth attempt.
+        except (errors.ServerError, httpx.TransportError) as error:
             if attempt == len(delays):
                 raise
 
             wait = delays[attempt]
             print(
-                f"{model} temporarily unavailable. "
+                f"{model} temporarily unavailable "
+                f"({type(error).__name__}). "
                 f"Retrying in {wait}s "
                 f"(retry {attempt + 1}/{len(delays)})..."
             )
@@ -218,17 +219,16 @@ CONTRACT CONTEXT:
     except errors.ClientError as primary_error:
         if getattr(primary_error, "code", None) != 429:
             raise
-
         raise RuntimeError(
             "Gemini API quota exhausted (HTTP 429). "
             "Please wait for the quota to reset or check your API limits."
         ) from primary_error
-    except errors.ServerError as primary_error:
+    except (errors.ServerError, httpx.TransportError) as primary_error:
         print(f"Primary model {MODEL} failed after retries: {primary_error}")
         print(f"Trying fallback model {FALLBACK_MODEL}...")
         try:
             response = generate_with_retries(FALLBACK_MODEL, prompt)
-        except errors.ServerError as fallback_error:
+        except (errors.ServerError, httpx.TransportError) as fallback_error:
             raise RuntimeError(
                 "Contract analysis failed: both Gemini models remained "
                 "unavailable after retries. Please try again later."
@@ -236,11 +236,10 @@ CONTRACT CONTEXT:
         except errors.ClientError as fallback_error:
             if getattr(fallback_error, "code", None) == 429:
                 raise RuntimeError(
-                    "Gemini API quota exhausted on the fallback model. "
+                    "Gemini API quota exhausted on the fallback model (HTTP 429). "
                     "Please wait for the quota to reset or check your API limits."
                 ) from fallback_error
             raise
-
 
     finding = response.parsed
     save_cached_finding(cache_path, finding)

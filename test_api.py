@@ -244,3 +244,83 @@ def test_docs_and_openapi_endpoints(client):
     assert schema["info"]["title"] == "ClauseGuard API"
     assert "/analyze" in schema["paths"]
     assert "post" in schema["paths"]["/analyze"]
+
+def test_primary_model_failure_uses_fallback(monkeypatch, tmp_path):
+    from google.genai import errors
+
+    calls = []
+
+    # Verbatim clause from sample_contracts/Sample Contract_ On-line publication (2) _ Kernochan.pdf (Page 1)
+    clause_text = (
+        "Payment shall be due within 14 days upon publication of the article "
+        "so long as this contract is signed and received by [Publication] prior to publication."
+    )
+
+    finding = analyze.RiskFinding(
+        found=True,
+        severity="medium",
+        quote=clause_text,
+        page=1,
+        explanation="Payment is conditioned upon publication of the article.",
+    )
+
+    class FakeResponse:
+        parsed = finding
+
+    def fake_generate(model, prompt):
+        calls.append(model)
+        if model == analyze.MODEL:
+            raise errors.ServerError(
+                500,
+                {"error": {"message": "Simulated server failure"}},
+            )
+        return FakeResponse()
+
+    monkeypatch.setattr(analyze, "generate_with_retries", fake_generate)
+    monkeypatch.setattr(analyze, "get_cache_path", lambda prompt: tmp_path / "test.json")
+    monkeypatch.setattr(analyze, "load_cached_finding", lambda path: None)
+    monkeypatch.setattr(analyze, "save_cached_finding", lambda path, finding: None)
+
+    pages = [{"page": 1, "text": clause_text}]
+    result = analyze.check_risk(
+        pages=pages,
+        risk_name="payment_terms",
+        description="Check payment terms.",
+    )
+
+    assert calls == [analyze.MODEL, analyze.FALLBACK_MODEL]
+    assert result == finding
+
+
+def test_primary_model_429_raises_quota_error_without_fallback(monkeypatch, tmp_path):
+    from google.genai import errors
+
+    calls = []
+
+    # Verbatim clause from sample_contracts/Sample Contract_ On-line publication (2) _ Kernochan.pdf (Page 1)
+    clause_text = (
+        "Payment shall be due within 14 days upon publication of the article "
+        "so long as this contract is signed and received by [Publication] prior to publication."
+    )
+
+    def fake_generate(model, prompt):
+        calls.append(model)
+        raise errors.ClientError(
+            429,
+            {"error": {"message": "Resource exhausted", "code": 429, "status": "RESOURCE_EXHAUSTED"}},
+        )
+
+    monkeypatch.setattr(analyze, "generate_with_retries", fake_generate)
+    monkeypatch.setattr(analyze, "get_cache_path", lambda prompt: tmp_path / "test.json")
+    monkeypatch.setattr(analyze, "load_cached_finding", lambda path: None)
+    monkeypatch.setattr(analyze, "save_cached_finding", lambda path, finding: None)
+
+    pages = [{"page": 1, "text": clause_text}]
+    with pytest.raises(RuntimeError, match=r"Gemini API quota exhausted \(HTTP 429\)"):
+        analyze.check_risk(
+            pages=pages,
+            risk_name="payment_terms",
+            description="Check payment terms.",
+        )
+
+    assert calls == [analyze.MODEL]
