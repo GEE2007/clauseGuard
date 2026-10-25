@@ -1181,6 +1181,50 @@ body {
   cursor: pointer;
 }
 
+/* Ingestion Privacy & Demo Notice */
+.privacy-notice-box {
+  display: flex;
+  align-items: flex-start;
+  gap: 12px;
+  background-color: var(--color-warm-ivory);
+  border: 1px solid var(--color-border);
+  border-left: 3px solid var(--color-brass);
+  border-radius: 3px;
+  padding: 12px 16px;
+  margin-top: 16px;
+  font-size: 0.82rem;
+  line-height: 1.5;
+  color: var(--color-charcoal);
+}
+
+.privacy-notice-box .shield-tiny {
+  flex-shrink: 0;
+  margin-top: 3px;
+  color: var(--color-brass);
+}
+
+.privacy-notice-copy {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.privacy-notice-tag {
+  font-family: var(--font-sans);
+  font-size: 0.68rem;
+  font-weight: 700;
+  letter-spacing: 0.8px;
+  color: var(--color-espresso);
+  text-transform: uppercase;
+}
+
+.privacy-notice-copy p {
+  margin: 0;
+  color: var(--color-charcoal);
+  font-size: 0.8rem;
+  line-height: 1.45;
+}
+
 .ingestion-actions {
   display: flex;
   justify-content: space-between;

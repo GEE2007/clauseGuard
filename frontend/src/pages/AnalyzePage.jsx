@@ -25,6 +25,18 @@ function AnalyzePage() {
   const handleAnalyze = async () => {
     if (!selectedFile) return;
 
+    // Client-side pre-flight validation before network submission
+    if (!selectedFile.name.toLowerCase().endsWith('.pdf')) {
+      setError('Invalid file format. Please upload a standard PDF document (.pdf).');
+      return;
+    }
+
+    if (selectedFile.size > 20 * 1024 * 1024) {
+      const sizeMB = (selectedFile.size / (1024 * 1024)).toFixed(1);
+      setError(`The selected file (${sizeMB}MB) exceeds the 20MB upload limit. Please select a smaller contract PDF.`);
+      return;
+    }
+
     setLoading(true);
     setError(null);
 
@@ -42,6 +54,20 @@ function AnalyzePage() {
       const data = await response.json().catch(() => null);
 
       if (!response.ok) {
+        if (response.status === 413) {
+          const msg =
+            (data && typeof data.detail === 'string' && data.detail) ||
+            'The uploaded contract exceeds the 20MB server size limit. Please upload a smaller document.';
+          throw new Error(msg);
+        }
+
+        if (response.status === 429) {
+          const msg =
+            (data && typeof data.detail === 'string' && data.detail) ||
+            'Rate limit exceeded. You have submitted too many requests from your IP address. Please wait a minute before trying again.';
+          throw new Error(msg);
+        }
+
         const detailMessage =
           data && data.detail
             ? typeof data.detail === 'string'
@@ -63,7 +89,11 @@ function AnalyzePage() {
           `Unable to connect to the backend at ${apiUrl}. Please verify the FastAPI server is running and CORS is configured.`
         );
       } else {
-        setError(err.message || 'An unexpected error occurred during analysis.');
+        let safeMessage = err.message || 'An unexpected error occurred during analysis.';
+        if (safeMessage.includes('Traceback (most recent call last):') || safeMessage.includes('File "')) {
+          safeMessage = 'An internal server error occurred while processing the contract. Please try again later.';
+        }
+        setError(safeMessage);
       }
     } finally {
       setLoading(false);
@@ -126,15 +156,25 @@ function AnalyzePage() {
           <DropZone
             selectedFile={selectedFile}
             onFileSelect={handleFileSelect}
+            onError={(msg) => setError(msg)}
             disabled={loading}
           />
 
+          <div className="privacy-notice-box">
+            <svg className="shield-tiny" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
+              <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z" />
+            </svg>
+            <div className="privacy-notice-copy">
+              <span className="privacy-notice-tag">DEMO ENVIRONMENT</span>
+              <p>
+                Do not upload agreements containing confidential, proprietary, or personally identifiable information (PII). Uploaded PDFs are temporarily stored on the server during processing and are normally deleted afterward. Extracted quotes and analysis results are not saved to the persistent disk cache when <code>ENABLE_CACHE=false</code>. Avoid uploading sensitive contracts.
+              </p>
+            </div>
+          </div>
+
           <div className="ingestion-actions">
             <div className="security-notice">
-              <svg className="shield-tiny" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
-                <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z" />
-              </svg>
-              <span>Local ephemeral extraction • No permanent document storage</span>
+              <span className="file-format-spec">Standard text-based PDF • Max 30 pages • Max 20MB</span>
             </div>
 
             <button

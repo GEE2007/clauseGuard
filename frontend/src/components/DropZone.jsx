@@ -5,8 +5,39 @@ import React, { useState } from 'react';
  * Redesigned with legal-tech aesthetics:
  * Subtle borders, refined typography, and clean SVG document iconography.
  */
-function DropZone({ selectedFile, onFileSelect, disabled }) {
+const MAX_FILE_SIZE_BYTES = 20 * 1024 * 1024; // 20 MiB
+
+function DropZone({ selectedFile, onFileSelect, onError, disabled }) {
   const [isDragOver, setIsDragOver] = useState(false);
+
+  const validateFile = (file) => {
+    if (!file) return false;
+
+    const isPdfExt = file.name && file.name.toLowerCase().endsWith('.pdf');
+    const isPdfMime = !file.type || file.type === 'application/pdf';
+
+    if (!isPdfExt || !isPdfMime) {
+      const msg = 'Invalid file format. Please upload a standard PDF document (.pdf).';
+      if (onError) onError(msg);
+      return false;
+    }
+
+    if (file.size === 0) {
+      const msg = 'The selected file is empty (0 bytes). Please upload a valid contract PDF.';
+      if (onError) onError(msg);
+      return false;
+    }
+
+    if (file.size > MAX_FILE_SIZE_BYTES) {
+      const sizeMB = (file.size / (1024 * 1024)).toFixed(1);
+      const msg = `The selected file (${sizeMB}MB) exceeds the maximum allowed size of 20MB. Please upload a smaller contract PDF.`;
+      if (onError) onError(msg);
+      return false;
+    }
+
+    if (onError) onError(null);
+    return true;
+  };
 
   const handleDragOver = (e) => {
     e.preventDefault();
@@ -27,10 +58,8 @@ function DropZone({ selectedFile, onFileSelect, disabled }) {
 
     if (e.dataTransfer.files && e.dataTransfer.files.length > 0) {
       const droppedFile = e.dataTransfer.files[0];
-      if (droppedFile.name.toLowerCase().endsWith('.pdf')) {
+      if (validateFile(droppedFile)) {
         onFileSelect(droppedFile);
-      } else {
-        alert('Please provide a valid PDF document (.pdf).');
       }
     }
   };
@@ -38,11 +67,10 @@ function DropZone({ selectedFile, onFileSelect, disabled }) {
   const handleFileInputChange = (e) => {
     if (e.target.files && e.target.files.length > 0) {
       const chosenFile = e.target.files[0];
-      if (chosenFile.name.toLowerCase().endsWith('.pdf')) {
+      if (validateFile(chosenFile)) {
         onFileSelect(chosenFile);
-      } else {
-        alert('Please select a valid PDF document (.pdf).');
       }
+      e.target.value = '';
     }
   };
 
@@ -78,7 +106,11 @@ function DropZone({ selectedFile, onFileSelect, disabled }) {
             <div className="file-meta">
               <span className="file-badge">PDF Document Loaded</span>
               <p className="file-name">{selectedFile.name}</p>
-              <span className="file-size">{(selectedFile.size / 1024).toFixed(1)} KB</span>
+              <span className="file-size">
+                {selectedFile.size < 1024 * 1024
+                  ? `${(selectedFile.size / 1024).toFixed(1)} KB`
+                  : `${(selectedFile.size / (1024 * 1024)).toFixed(2)} MB`}
+              </span>
             </div>
             <label htmlFor="pdf-upload" className="change-file-action">
               Replace file

@@ -2,13 +2,16 @@
 
 Provides REST API endpoints for automated contract risk analysis.
 """
+import asyncio
+from collections import defaultdict
 import os
 import shutil
 import tempfile
+import time
 from pathlib import Path
 from typing import Literal
 
-from fastapi import FastAPI, File, HTTPException, Query, UploadFile, status
+from fastapi import FastAPI, File, HTTPException, Query, Request, UploadFile, status
 from pydantic import BaseModel, Field
 from fastapi.middleware.cors import CORSMiddleware
 
@@ -21,6 +24,14 @@ from analyze import (
     run_analysis,
 )
 
+def parse_cors_origins(origins_env: str | None = None) -> list[str]:
+    """Parse comma-separated CORS origins with fallback to local development."""
+    if origins_env is None:
+        origins_env = os.environ.get("CORS_ORIGINS", "http://localhost:5173")
+    origins = [origin.strip() for origin in origins_env.split(",") if origin.strip()]
+    return origins or ["http://localhost:5173"]
+
+
 app = FastAPI(
     title="ClauseGuard API",
     description=(
@@ -30,13 +41,84 @@ app = FastAPI(
     version="1.0.0",
 )
 
+# Configurable CORS origins for deployment
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["http://localhost:5173"],
+    allow_origins=parse_cors_origins(),
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
 )
+
+# ---------------------------------------------------------------------------
+# Rate Limiting & Concurrency Safeguards
+# ---------------------------------------------------------------------------
+
+def get_client_ip(request: Request) -> str:
+    """Extract client IP, inspecting X-Forwarded-For only when behind a trusted reverse proxy."""
+    peer_ip = request.client.host if request.client else "127.0.0.1"
+
+    trusted_proxies_env = os.environ.get("TRUSTED_PROXIES", "")
+    trusted_proxies = {p.strip() for p in trusted_proxies_env.split(",") if p.strip()}
+
+    # Only trust X-Forwarded-For if the direct peer is a trusted reverse proxy
+    if trusted_proxies and peer_ip in trusted_proxies:
+        forwarded_for = request.headers.get("x-forwarded-for")
+        if forwarded_for:
+            # First IP in the list represents the originating client
+            client_ip = forwarded_for.split(",")[0].strip()
+            if client_ip:
+                return client_ip
+
+    return peer_ip
+
+
+class InMemoryRateLimiter:
+    """Sliding-window in-memory per-IP rate limiter."""
+
+    def __init__(self, requests_per_minute: int = 5):
+        self.default_limit = requests_per_minute
+        self._requests: dict[str, list[float]] = defaultdict(list)
+        self._lock = asyncio.Lock()
+
+    async def check(self, client_ip: str, now: float | None = None) -> None:
+        """Check if request is permitted. Raises HTTPException(429) if limit exceeded."""
+        limit = int(os.environ.get("RATE_LIMIT_PER_MINUTE", str(self.default_limit)))
+        if limit <= 0:
+            return  # Rate limiting disabled
+
+        if now is None:
+            now = time.time()
+        window_start = now - 60.0
+
+        async with self._lock:
+            timestamps = self._requests[client_ip]
+            # Prune timestamps older than 60 seconds
+            while timestamps and timestamps[0] <= window_start:
+                timestamps.pop(0)
+
+            if len(timestamps) >= limit:
+                raise HTTPException(
+                    status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+                    detail="Rate limit exceeded. Please wait a minute before submitting another analysis request.",
+                    headers={"Retry-After": "60"},
+                )
+
+            timestamps.append(now)
+
+    def reset(self) -> None:
+        """Clear all stored rate limit history."""
+        self._requests.clear()
+
+
+rate_limiter = InMemoryRateLimiter(requests_per_minute=5)
+
+# Upload limits and concurrency controls
+MAX_UPLOAD_SIZE = 20 * 1024 * 1024  # 20 MiB
+MAX_PAGES = 30
+CHUNK_SIZE = 1024 * 1024  # 1 MiB chunk reading
+MAX_CONCURRENT_ANALYSES = int(os.environ.get("MAX_CONCURRENT_ANALYSES", "2"))
+analysis_semaphore = asyncio.Semaphore(MAX_CONCURRENT_ANALYSES)
 
 
 # ---------------------------------------------------------------------------
@@ -111,6 +193,7 @@ class AnalyzeResponse(BaseModel):
     ),
 )
 async def analyze_contract(
+    request: Request,
     file: UploadFile = File(..., description="The PDF contract to analyze"),
     fake_mode: bool = Query(
         False,
@@ -120,6 +203,10 @@ async def analyze_contract(
         ),
     ),
 ) -> AnalyzeResponse:
+    # 0. Enforce per-IP rate limiting before performing I/O or creating temporary files
+    client_ip = get_client_ip(request)
+    await rate_limiter.check(client_ip)
+
     # 1. Validate file extension and MIME type
     filename = file.filename or ""
     if not filename.lower().endswith(".pdf"):
@@ -128,7 +215,7 @@ async def analyze_contract(
             detail=f"Unsupported file type. Only PDF files (.pdf) are supported. Received: {filename}",
         )
 
-    # 2. Write upload to a secure temporary file with guaranteed cleanup
+    # 2. Write upload to a secure temporary file with size/magic-bytes validation and guaranteed cleanup
     temp_dir = Path(tempfile.gettempdir())
     temp_file = tempfile.NamedTemporaryFile(
         dir=temp_dir, suffix=".pdf", delete=False
@@ -136,11 +223,28 @@ async def analyze_contract(
     temp_path = Path(temp_file.name)
 
     try:
-        # Stream contents to temp file and enforce minimum size (non-empty)
+        # Stream contents to temp file, enforcing maximum upload size and valid PDF header
         file_size = 0
+        first_chunk = True
         with temp_file:
-            shutil.copyfileobj(file.file, temp_file)
-            file_size = temp_file.tell()
+            while True:
+                chunk = file.file.read(CHUNK_SIZE)
+                if not chunk:
+                    break
+                file_size += len(chunk)
+                if file_size > MAX_UPLOAD_SIZE:
+                    raise HTTPException(
+                        status_code=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE,
+                        detail="File size exceeds the 20MB limit.",
+                    )
+                if first_chunk:
+                    first_chunk = False
+                    if not chunk.startswith(b"%PDF-"):
+                        raise HTTPException(
+                            status_code=status.HTTP_400_BAD_REQUEST,
+                            detail="Invalid file content. The uploaded file is not a valid PDF document.",
+                        )
+                temp_file.write(chunk)
 
         if file_size == 0:
             raise HTTPException(
@@ -148,16 +252,23 @@ async def analyze_contract(
                 detail="Empty file uploaded. Please upload a valid PDF contract.",
             )
 
-        # 3. Extract text from the PDF
+        # 3. Extract text from the PDF with safe client error messages
         try:
             pages = extract_pages(str(temp_path))
         except Exception as exc:
             raise HTTPException(
                 status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
-                detail=f"Failed to parse PDF document: {exc}",
+                detail="Failed to parse PDF document. The file may be corrupt, password-protected, or malformed.",
             ) from exc
 
-        # 4. Check whether PDF is scanned/image-only
+        # 4. Enforce reasonable page limit before expensive chunking/embedding/analysis
+        if len(pages) > MAX_PAGES:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail=f"Document exceeds maximum page limit of {MAX_PAGES} pages. Received: {len(pages)} pages.",
+            )
+
+        # 5. Check whether PDF is scanned/image-only
         if looks_scanned(pages):
             raise HTTPException(
                 status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
@@ -167,10 +278,10 @@ async def analyze_contract(
                 ),
             )
 
-        # 5. Chunk the extracted pages
+        # 6. Chunk the extracted pages
         chunks = chunk_pages(pages)
 
-        # 6. Retrieve top-4 chunks per risk query
+        # 7. Retrieve top-4 chunks per risk query
         query_to_risk = {q: name for name, q in RETRIEVAL_QUERIES.items()}
         retrieved_by_query = retrieve_chunks(
             chunks, list(RETRIEVAL_QUERIES.values()), top_k=4
@@ -180,7 +291,7 @@ async def analyze_contract(
             for query, hits in retrieved_by_query.items()
         }
 
-        # 7. Analyze risks: synthetic fake mode vs real Gemini analysis
+        # 8. Analyze risks: synthetic fake mode vs real Gemini analysis (with concurrency protection)
         if fake_mode:
             findings = build_fake_findings(pages, context_chunks_by_risk=retrieved)
             notice = (
@@ -191,15 +302,21 @@ async def analyze_contract(
             )
         else:
             try:
-                findings = run_analysis(pages, context_chunks_by_risk=retrieved)
+                async with analysis_semaphore:
+                    findings = run_analysis(pages, context_chunks_by_risk=retrieved)
                 notice = None
             except RuntimeError as exc:
+                err_msg = str(exc)
+                if "API_KEY" in err_msg or "environment variable" in err_msg:
+                    client_detail = "Contract analysis service is temporarily unavailable. Please try again later."
+                else:
+                    client_detail = err_msg
                 raise HTTPException(
                     status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-                    detail=str(exc),
+                    detail=client_detail,
                 ) from exc
 
-        # 8. Build scorecard
+        # 9. Build scorecard
         scorecard_dict = build_scorecard(findings)
 
         return AnalyzeResponse(

@@ -44,6 +44,11 @@ def get_client() -> genai.Client:
 CACHE_VERSION = "v1"
 CACHE_DIR = Path(__file__).resolve().parent / ".clauseguard_cache"
 
+
+def is_cache_enabled() -> bool:
+    """Check whether on-disk caching is enabled."""
+    return os.environ.get("ENABLE_CACHE", "true").lower() not in ("false", "0", "no")
+
 class RiskFinding(BaseModel):
     found: bool
     severity: Literal["low", "medium", "high", "none"]
@@ -60,9 +65,11 @@ RISK_CHECKS = {
         "Flag it if the window is unclear, one-sided, or very short."
     ),
     "liability": (
-        "Limitation of liability. Flag unlimited liability, "
-        "disproportionately high liability, or a liability cap "
-        "that protects only one party."
+        "Limitation of liability, indemnification, and legal risk exposure. "
+        "Flag unlimited liability, disproportionately high liability, a liability "
+        "cap that protects only one party, one-sided indemnification, or fee-shifting "
+        "and litigation expense clauses that require one party to reimburse or pay "
+        "the other's attorney fees or enforcement costs."
     ),
     "auto_renewal": (
         "Automatic renewal clauses and cancellation requirements. "
@@ -83,7 +90,8 @@ RETRIEVAL_QUERIES: dict[str, str] = {
         "and what notice period or penalties apply?"
     ),
     "liability": (
-        "What clauses limit liability, damages, warranties, or indemnification?"
+        "What clauses cover limitation of liability, damages, indemnification, "
+        "legal fees, attorney fees, litigation expenses, or enforcement-cost reimbursement?"
     ),
     "auto_renewal": (
     "Does the contract automatically renew or extend after its initial "
@@ -128,6 +136,7 @@ def generate_with_retries(model: str, prompt: str):
             )
             time.sleep(wait)
 
+
 def get_cache_path(prompt: str) -> Path:
     """Create a unique cache filename for this analysis request."""
     cache_input = f"{CACHE_VERSION}\n{MODEL}\n{FALLBACK_MODEL}\n{prompt}"
@@ -140,7 +149,9 @@ def get_cache_path(prompt: str) -> Path:
 
 
 def load_cached_finding(path: Path) -> RiskFinding | None:
-    """Load a cached finding, or return None if no valid cache exists."""
+    """Load a cached finding, or return None if no valid cache exists or cache is disabled."""
+    if not is_cache_enabled():
+        return None
     try:
         return RiskFinding.model_validate_json(
             path.read_text(encoding="utf-8")
@@ -150,7 +161,9 @@ def load_cached_finding(path: Path) -> RiskFinding | None:
 
 
 def save_cached_finding(path: Path, finding: RiskFinding) -> None:
-    """Save a successful finding to disk."""
+    """Save a successful finding to disk if cache is enabled."""
+    if not is_cache_enabled():
+        return
     try:
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(
@@ -254,15 +267,27 @@ def verify_quote(pages: list[dict], finding: RiskFinding) -> bool:
     if not finding.found:
         return True
 
+    normalize = lambda text: re.sub(r"\s+", " ", text).strip()
+    norm_quote = normalize(finding.quote)
+
+    if not norm_quote:
+        return False
+
+    # Check reported page first
     page_text = next(
         (p["text"] for p in pages if p["page"] == finding.page),
         "",
     )
+    if norm_quote in normalize(page_text):
+        return True
 
-    # Ignore differences in spaces and line breaks.
-    normalize = lambda text: re.sub(r"\s+", " ", text).strip()
+    # Fallback: check if the exact quote appears on any other page
+    for p in pages:
+        if norm_quote in normalize(p.get("text", "")):
+            finding.page = p["page"]
+            return True
 
-    return normalize(finding.quote) in normalize(page_text)
+    return False
 
 
 

@@ -26,6 +26,14 @@ def sample_pdf_bytes():
     return pdf_path.read_bytes()
 
 
+@pytest.fixture(autouse=True)
+def reset_rate_limiter_state():
+    """Ensure in-memory rate limiter is reset before and after every test."""
+    main.rate_limiter.reset()
+    yield
+    main.rate_limiter.reset()
+
+
 # ---------------------------------------------------------------------------
 # 1. Fake-mode success & AnalyzeResponse validation
 # ---------------------------------------------------------------------------
@@ -324,3 +332,266 @@ def test_primary_model_429_raises_quota_error_without_fallback(monkeypatch, tmp_
         )
 
     assert calls == [analyze.MODEL]
+
+
+# ---------------------------------------------------------------------------
+# 10. Pre-deployment Hardening & Upload Validation Tests
+# ---------------------------------------------------------------------------
+
+def test_reject_incorrect_content_with_pdf_extension(client):
+    """Reject non-PDF file content even when filename ends with .pdf."""
+    fake_content = b"This is plain text pretending to be a PDF file."
+    response = client.post(
+        "/analyze?fake_mode=true",
+        files={"file": ("fake.pdf", fake_content, "application/pdf")},
+    )
+    assert response.status_code == 400
+    assert "Invalid file content. The uploaded file is not a valid PDF document." in response.json()["detail"]
+
+
+def test_reject_oversized_pdf_upload(client):
+    """Reject uploads larger than 20 MiB with HTTP 413."""
+    # Create bytes slightly exceeding 20 MiB starting with valid PDF header
+    oversized_bytes = b"%PDF-1.4 " + b"0" * (20 * 1024 * 1024 + 100)
+    response = client.post(
+        "/analyze?fake_mode=true",
+        files={"file": ("oversized.pdf", oversized_bytes, "application/pdf")},
+    )
+    assert response.status_code == 413
+    assert "File size exceeds the 20MB limit." in response.json()["detail"]
+
+
+def test_reject_page_limit_violation(client):
+    """Reject PDFs with more than 30 pages with HTTP 400."""
+    import io
+    import pypdfium2 as pdfium
+
+    # Generate a lightweight 35-page PDF in memory
+    pdf = pdfium.PdfDocument.new()
+    for _ in range(35):
+        pdf.new_page(width=595, height=842)
+    buf = io.BytesIO()
+    pdf.save(buf)
+    pdf_bytes = buf.getvalue()
+
+    response = client.post(
+        "/analyze?fake_mode=true",
+        files={"file": ("long_document.pdf", pdf_bytes, "application/pdf")},
+    )
+    assert response.status_code == 400
+    assert "Document exceeds maximum page limit of 30 pages" in response.json()["detail"]
+    assert "35 pages" in response.json()["detail"]
+
+
+def test_accept_valid_pdf_under_limits(client, sample_pdf_bytes):
+    """Verify that a valid PDF conforming to size and page limits succeeds."""
+    response = client.post(
+        "/analyze?fake_mode=true",
+        files={"file": ("valid_contract.pdf", sample_pdf_bytes, "application/pdf")},
+    )
+    assert response.status_code == 200
+    data = response.json()
+    assert data["filename"] == "valid_contract.pdf"
+    assert len(data["all_findings"]) == 4
+
+
+def test_temp_file_cleanup_on_413_oversized(client, monkeypatch):
+    """Verify temp file is deleted when upload is rejected with HTTP 413."""
+    created_temp_paths = []
+    real_named_temp_file = main.tempfile.NamedTemporaryFile
+
+    def tracking_temp_file(*args, **kwargs):
+        tf = real_named_temp_file(*args, **kwargs)
+        created_temp_paths.append(Path(tf.name))
+        return tf
+
+    monkeypatch.setattr(main.tempfile, "NamedTemporaryFile", tracking_temp_file)
+
+    oversized_bytes = b"%PDF-1.4 " + b"0" * (20 * 1024 * 1024 + 100)
+    response = client.post(
+        "/analyze?fake_mode=true",
+        files={"file": ("oversized.pdf", oversized_bytes, "application/pdf")},
+    )
+    assert response.status_code == 413
+    assert len(created_temp_paths) == 1
+    assert not created_temp_paths[0].exists(), "Temporary file was not cleaned up after HTTP 413!"
+
+
+def test_temp_file_cleanup_on_invalid_content(client, monkeypatch):
+    """Verify temp file is deleted when upload has invalid magic bytes."""
+    created_temp_paths = []
+    real_named_temp_file = main.tempfile.NamedTemporaryFile
+
+    def tracking_temp_file(*args, **kwargs):
+        tf = real_named_temp_file(*args, **kwargs)
+        created_temp_paths.append(Path(tf.name))
+        return tf
+
+    monkeypatch.setattr(main.tempfile, "NamedTemporaryFile", tracking_temp_file)
+
+    response = client.post(
+        "/analyze?fake_mode=true",
+        files={"file": ("invalid.pdf", b"Not a PDF header", "application/pdf")},
+    )
+    assert response.status_code == 400
+    assert len(created_temp_paths) == 1
+    assert not created_temp_paths[0].exists(), "Temporary file was not cleaned up after 400!"
+
+
+def test_enable_cache_toggle(monkeypatch, tmp_path):
+    """Verify that ENABLE_CACHE=false prevents reading from and writing to disk cache."""
+    finding = analyze.RiskFinding(
+        found=True,
+        severity="low",
+        quote="Test quote",
+        page=1,
+        explanation="Test explanation",
+    )
+    cache_file = tmp_path / "test_cache.json"
+
+    # Default / ENABLE_CACHE=true: saving writes to disk
+    monkeypatch.setenv("ENABLE_CACHE", "true")
+    analyze.save_cached_finding(cache_file, finding)
+    assert cache_file.exists()
+    loaded = analyze.load_cached_finding(cache_file)
+    assert loaded == finding
+
+    # ENABLE_CACHE=false: saving does not write, loading returns None
+    cache_file_2 = tmp_path / "disabled_cache.json"
+    monkeypatch.setenv("ENABLE_CACHE", "false")
+    analyze.save_cached_finding(cache_file_2, finding)
+    assert not cache_file_2.exists()
+    assert analyze.load_cached_finding(cache_file) is None
+
+
+def test_internal_error_sanitization(client, sample_pdf_bytes, monkeypatch):
+    """Verify that internal error details containing API keys or env vars are shielded."""
+    def exploding_analysis(*args, **kwargs):
+        raise RuntimeError("GEMINI_API_KEY environment variable is not set. Internal server details.")
+
+    monkeypatch.setattr(main, "run_analysis", exploding_analysis)
+
+    response = client.post(
+        "/analyze?fake_mode=false",
+        files={"file": ("example.pdf", sample_pdf_bytes, "application/pdf")},
+    )
+    assert response.status_code == 503
+    detail = response.json()["detail"]
+    assert "API_KEY" not in detail
+    assert "Contract analysis service is temporarily unavailable" in detail
+
+
+# ---------------------------------------------------------------------------
+# 11. Rate Limiting, Proxy Handling, and CORS Origins Tests
+# ---------------------------------------------------------------------------
+
+def test_rate_limit_exceeded_returns_429(client, sample_pdf_bytes, monkeypatch):
+    """Assert HTTP 429 and generic message when request count exceeds limit."""
+    monkeypatch.setenv("RATE_LIMIT_PER_MINUTE", "5")
+
+    # Send 5 requests within limit
+    for i in range(5):
+        resp = client.post(
+            "/analyze?fake_mode=true",
+            files={"file": (f"doc_{i}.pdf", sample_pdf_bytes, "application/pdf")},
+        )
+        assert resp.status_code == 200
+
+    # 6th request exceeds limit
+    exceeded_resp = client.post(
+        "/analyze?fake_mode=true",
+        files={"file": ("doc_exceeded.pdf", sample_pdf_bytes, "application/pdf")},
+    )
+    assert exceeded_resp.status_code == 429
+    assert "Rate limit exceeded. Please wait a minute" in exceeded_resp.json()["detail"]
+    assert exceeded_resp.headers.get("retry-after") == "60"
+
+
+def test_rate_limit_independent_per_ip(client, sample_pdf_bytes, monkeypatch):
+    """Verify that hitting the rate limit on IP A does not block requests from IP B."""
+    monkeypatch.setenv("RATE_LIMIT_PER_MINUTE", "2")
+    # Trust testclient as proxy so X-Forwarded-For is respected
+    monkeypatch.setenv("TRUSTED_PROXIES", "testclient")
+
+    # Send 2 requests from IP A
+    for _ in range(2):
+        resp = client.post(
+            "/analyze?fake_mode=true",
+            headers={"X-Forwarded-For": "198.51.100.1"},
+            files={"file": ("doc.pdf", sample_pdf_bytes, "application/pdf")},
+        )
+        assert resp.status_code == 200
+
+    # 3rd request from IP A is rate limited
+    resp_a_blocked = client.post(
+        "/analyze?fake_mode=true",
+        headers={"X-Forwarded-For": "198.51.100.1"},
+        files={"file": ("doc.pdf", sample_pdf_bytes, "application/pdf")},
+    )
+    assert resp_a_blocked.status_code == 429
+
+    # Request from IP B succeeds
+    resp_b = client.post(
+        "/analyze?fake_mode=true",
+        headers={"X-Forwarded-For": "198.51.100.2"},
+        files={"file": ("doc.pdf", sample_pdf_bytes, "application/pdf")},
+    )
+    assert resp_b.status_code == 200
+
+
+def test_untrusted_proxy_ignores_x_forwarded_for(client, sample_pdf_bytes, monkeypatch):
+    """Verify that arbitrary X-Forwarded-For headers are ignored when peer is untrusted."""
+    monkeypatch.setenv("RATE_LIMIT_PER_MINUTE", "2")
+    # Ensure TRUSTED_PROXIES is empty
+    monkeypatch.setenv("TRUSTED_PROXIES", "")
+
+    # Both requests send different X-Forwarded-For, but both come from 'testclient'
+    resp1 = client.post(
+        "/analyze?fake_mode=true",
+        headers={"X-Forwarded-For": "1.1.1.1"},
+        files={"file": ("doc1.pdf", sample_pdf_bytes, "application/pdf")},
+    )
+    assert resp1.status_code == 200
+
+    resp2 = client.post(
+        "/analyze?fake_mode=true",
+        headers={"X-Forwarded-For": "2.2.2.2"},
+        files={"file": ("doc2.pdf", sample_pdf_bytes, "application/pdf")},
+    )
+    assert resp2.status_code == 200
+
+    # 3rd request from testclient is blocked despite spoofed X-Forwarded-For header
+    resp3 = client.post(
+        "/analyze?fake_mode=true",
+        headers={"X-Forwarded-For": "3.3.3.3"},
+        files={"file": ("doc3.pdf", sample_pdf_bytes, "application/pdf")},
+    )
+    assert resp3.status_code == 429
+
+
+def test_cors_origins_parsing():
+    """Verify CORS_ORIGINS parser handles single, multiple, and whitespace-padded origins."""
+    assert main.parse_cors_origins(None) == ["http://localhost:5173"]
+    assert main.parse_cors_origins("") == ["http://localhost:5173"]
+    assert main.parse_cors_origins("https://example.com") == ["https://example.com"]
+    assert main.parse_cors_origins(" https://app.example.com , https://demo.example.com ") == [
+        "https://app.example.com",
+        "https://demo.example.com",
+    ]
+    assert main.parse_cors_origins("https://app.example.com, ,") == ["https://app.example.com"]
+
+
+def test_safe_handling_of_malformed_pdf_no_traceback(client):
+    """Verify malformed PDF produces a sanitized HTTP 422 with no server stack traces."""
+    corrupted_pdf = b"%PDF-1.4\n%corrupt trailer without xref table or root catalog"
+    response = client.post(
+        "/analyze?fake_mode=true",
+        files={"file": ("corrupt.pdf", corrupted_pdf, "application/pdf")},
+    )
+    assert response.status_code == 422
+    detail = response.json()["detail"]
+    assert detail == "Failed to parse PDF document. The file may be corrupt, password-protected, or malformed."
+    # Ensure internal python module paths or traceback keywords are not leaked
+    assert "Traceback" not in detail
+    assert "pdfminer" not in detail
+    assert "File \"" not in detail
