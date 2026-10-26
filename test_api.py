@@ -721,3 +721,77 @@ def test_retrieve_chunks_reuses_cached_model(monkeypatch):
         assert len(res_b["Query 2"]) == 1
     finally:
         retrieve._embedding_model = saved_model
+
+
+def test_generate_with_retries_reraises_after_four_server_errors(monkeypatch):
+    from google.genai import errors
+
+    calls = []
+
+    class FakeModels:
+        def generate_content(self, **kwargs):
+            calls.append(kwargs["model"])
+            raise errors.ServerError(
+                503,
+                {"error": {"message": "Simulated service unavailable"}},
+            )
+
+    class FakeClient:
+        models = FakeModels()
+
+    monkeypatch.setattr(analyze, "get_client", lambda: FakeClient())
+    monkeypatch.setattr(analyze.time, "sleep", lambda seconds: None)
+
+    try:
+        analyze.generate_with_retries(analyze.MODEL, "test prompt")
+        assert False, "Expected ServerError to be raised"
+    except errors.ServerError:
+        pass
+
+    assert calls == [analyze.MODEL] * 4
+
+
+def test_check_risk_uses_fallback_after_primary_retries_fail(monkeypatch, tmp_path):
+    from google.genai import errors
+
+    calls = []
+
+    class FakeModels:
+        def generate_content(self, **kwargs):
+            calls.append(kwargs["model"])
+
+            if kwargs["model"] == analyze.MODEL:
+                raise errors.ServerError(
+                    503,
+                    {"error": {"message": "Simulated service unavailable"}},
+                )
+
+            return type(
+                "FakeResponse",
+                (),
+                {"parsed": analyze.RiskFinding(
+                    found=False,
+                    severity="none",
+                    quote="",
+                    page=1,
+                    explanation="No risk found.",
+                )},
+            )()
+
+    class FakeClient:
+        models = FakeModels()
+
+    monkeypatch.setattr(analyze, "get_client", lambda: FakeClient())
+    monkeypatch.setattr(analyze.time, "sleep", lambda seconds: None)
+    monkeypatch.setattr(analyze, "CACHE_DIR", tmp_path)
+
+    result = analyze.check_risk(
+    pages=[{"page": 1, "text": "This is a test contract clause."}],
+    risk_name="termination",
+    description="Check for termination-related risks.",
+    )
+
+    assert calls.count(analyze.MODEL) == 4
+    assert calls.count(analyze.FALLBACK_MODEL) == 1
+    assert result.severity == "none"
+

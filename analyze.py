@@ -24,8 +24,8 @@ import httpx
 load_dotenv()
 
 
-MODEL = "gemini-3.8-flash"
-FALLBACK_MODEL = "gemini-3.5-flash-lite"
+MODEL = "gemini-3.5-flash-lite"
+FALLBACK_MODEL = "gemini-3.8-flash"
 _client: genai.Client | None = None
 _client_lock = threading.Lock()
 
