@@ -1,12 +1,10 @@
---extra-index-url https://download.pytorch.org/whl/cpu
-torch==2.14.1+cpu
 fastapi>=0.115.0
 uvicorn
 python-multipart
 google-genai
 pdfplumber
 faiss-cpu
-sentence-transformers
+fastembed
 numpy
 pydantic
 python-dotenv

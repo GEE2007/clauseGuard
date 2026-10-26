@@ -629,7 +629,7 @@ def test_embedding_model_singleton_reuses_instance(monkeypatch):
 
     init_count = 0
 
-    class MockSentenceTransformer:
+    class MockTextEmbedding:
         def __init__(self, model_name):
             nonlocal init_count
             init_count += 1
@@ -638,7 +638,7 @@ def test_embedding_model_singleton_reuses_instance(monkeypatch):
     saved_model = retrieve._embedding_model
     retrieve._embedding_model = None
     try:
-        monkeypatch.setattr(retrieve, "SentenceTransformer", MockSentenceTransformer)
+        monkeypatch.setattr(retrieve, "TextEmbedding", MockTextEmbedding)
 
         m1 = retrieve.get_embedding_model()
         m2 = retrieve.get_embedding_model()
@@ -647,7 +647,7 @@ def test_embedding_model_singleton_reuses_instance(monkeypatch):
         assert init_count == 1
         assert m1 is m2
         assert m2 is m3
-        assert m1.model_name == "all-MiniLM-L6-v2"
+        assert m1.model_name == "sentence-transformers/all-MiniLM-L6-v2"
     finally:
         retrieve._embedding_model = saved_model
 
@@ -662,7 +662,7 @@ def test_embedding_model_concurrent_initialization(monkeypatch):
     init_counter = 0
     counter_lock = threading.Lock()
 
-    class DelayedMockSentenceTransformer:
+    class DelayedMockTextEmbedding:
         def __init__(self, model_name):
             nonlocal init_counter
             time.sleep(0.01)  # Simulate initialization delay to expose race conditions
@@ -673,7 +673,7 @@ def test_embedding_model_concurrent_initialization(monkeypatch):
     saved_model = retrieve._embedding_model
     retrieve._embedding_model = None
     try:
-        monkeypatch.setattr(retrieve, "SentenceTransformer", DelayedMockSentenceTransformer)
+        monkeypatch.setattr(retrieve, "TextEmbedding", DelayedMockTextEmbedding)
 
         with concurrent.futures.ThreadPoolExecutor(max_workers=10) as executor:
             futures = [executor.submit(retrieve.get_embedding_model) for _ in range(10)]
@@ -692,20 +692,21 @@ def test_retrieve_chunks_reuses_cached_model(monkeypatch):
 
     call_count = 0
 
-    class MockEncoderModel:
+    class MockEmbeddingModel:
         def __init__(self, model_name):
             nonlocal call_count
             call_count += 1
             self.model_name = model_name
 
-        def encode(self, texts, **kwargs):
-            # Return dummy 384-dimensional float32 embeddings
-            return np.ones((len(texts), 384), dtype="float32")
+        def embed(self, texts, batch_size=8):
+            # Generator yielding 1D NumPy arrays with 384 dimensions per input text
+            for _ in texts:
+                yield np.ones(384, dtype="float32")
 
     saved_model = retrieve._embedding_model
     retrieve._embedding_model = None
     try:
-        monkeypatch.setattr(retrieve, "SentenceTransformer", MockEncoderModel)
+        monkeypatch.setattr(retrieve, "TextEmbedding", MockEmbeddingModel)
 
         chunks_a = [{"text": "First clause text", "page": 1, "pages": [1]}]
         chunks_b = [{"text": "Second clause text", "page": 2, "pages": [2]}]

@@ -1,20 +1,20 @@
 from extract import extract_pages, chunk_pages
 import threading
-from sentence_transformers import SentenceTransformer
+from fastembed import TextEmbedding
 import faiss
 import numpy as np
 
-_embedding_model: SentenceTransformer | None = None
+_embedding_model: TextEmbedding | None = None
 _model_lock = threading.Lock()
 
 
-def get_embedding_model() -> SentenceTransformer:
-    """Return the cached SentenceTransformer model, initializing lazily with thread safety."""
+def get_embedding_model() -> TextEmbedding:
+    """Return the cached TextEmbedding model, initializing lazily with thread safety."""
     global _embedding_model
     if _embedding_model is None:
         with _model_lock:
             if _embedding_model is None:
-                _embedding_model = SentenceTransformer("all-MiniLM-L6-v2")
+                _embedding_model = TextEmbedding(model_name="sentence-transformers/all-MiniLM-L6-v2")
     return _embedding_model
 
 
@@ -31,13 +31,10 @@ def retrieve_chunks(
 
     # Embed the contract chunks once
     chunk_texts = [chunk["text"] for chunk in chunks]
-    embeddings = model.encode(
-        chunk_texts,
-        batch_size=8,
-        convert_to_numpy=True,
-        show_progress_bar=False,
+    embeddings = np.array(
+        list(model.embed(chunk_texts, batch_size=8)),
+        dtype="float32",
     )
-    embeddings = np.asarray(embeddings, dtype="float32")
     faiss.normalize_L2(embeddings)
 
     # Build the FAISS index
@@ -47,8 +44,10 @@ def retrieve_chunks(
     results = {}
 
     for query in queries:
-        query_embedding = model.encode([query])
-        query_embedding = np.asarray(query_embedding, dtype="float32")
+        query_embedding = np.array(
+            list(model.embed([query])),
+            dtype="float32",
+        )
         faiss.normalize_L2(query_embedding)
 
         k = min(top_k, len(chunks))
