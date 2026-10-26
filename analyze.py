@@ -25,7 +25,7 @@ load_dotenv()
 
 
 MODEL = "gemini-3.8-flash"
-FALLBACK_MODEL = "gemini-3.5-flash"
+FALLBACK_MODEL = "gemini-3.5-flash-lite"
 _client: genai.Client | None = None
 _client_lock = threading.Lock()
 
