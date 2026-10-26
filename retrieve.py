@@ -31,7 +31,12 @@ def retrieve_chunks(
 
     # Embed the contract chunks once
     chunk_texts = [chunk["text"] for chunk in chunks]
-    embeddings = model.encode(chunk_texts)
+    embeddings = model.encode(
+        chunk_texts,
+        batch_size=8,
+        convert_to_numpy=True,
+        show_progress_bar=False,
+    )
     embeddings = np.asarray(embeddings, dtype="float32")
     faiss.normalize_L2(embeddings)
 

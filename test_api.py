@@ -698,7 +698,7 @@ def test_retrieve_chunks_reuses_cached_model(monkeypatch):
             call_count += 1
             self.model_name = model_name
 
-        def encode(self, texts):
+        def encode(self, texts, **kwargs):
             # Return dummy 384-dimensional float32 embeddings
             return np.ones((len(texts), 384), dtype="float32")
 
