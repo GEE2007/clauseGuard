@@ -8,6 +8,7 @@ import re
 import sys
 import time
 import hashlib
+import threading
 from pathlib import Path
 from typing import Literal
 
@@ -26,19 +27,22 @@ load_dotenv()
 MODEL = "gemini-3.8-flash"
 FALLBACK_MODEL = "gemini-3.5-flash"
 _client: genai.Client | None = None
+_client_lock = threading.Lock()
 
 
 def get_client() -> genai.Client:
-    """Lazily initialize and return the Gemini client."""
+    """Lazily initialize and return the Gemini client with thread safety."""
     global _client
     if _client is None:
-        api_key = os.environ.get("GEMINI_API_KEY")
-        if not api_key:
-            raise RuntimeError(
-                "GEMINI_API_KEY environment variable is not set. "
-                "Please set GEMINI_API_KEY to call the Gemini API."
-            )
-        _client = genai.Client(api_key=api_key)
+        with _client_lock:
+            if _client is None:
+                api_key = os.environ.get("GEMINI_API_KEY")
+                if not api_key:
+                    raise RuntimeError(
+                        "GEMINI_API_KEY environment variable is not set. "
+                        "Please set GEMINI_API_KEY to call the Gemini API."
+                    )
+                _client = genai.Client(api_key=api_key)
     return _client
 
 CACHE_VERSION = "v1"

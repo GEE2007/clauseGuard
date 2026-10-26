@@ -252,9 +252,9 @@ async def analyze_contract(
                 detail="Empty file uploaded. Please upload a valid PDF contract.",
             )
 
-        # 3. Extract text from the PDF with safe client error messages
+        # 3. Extract text from the PDF with safe client error messages (offloaded to thread)
         try:
-            pages = extract_pages(str(temp_path))
+            pages = await asyncio.to_thread(extract_pages, str(temp_path))
         except Exception as exc:
             raise HTTPException(
                 status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
@@ -281,10 +281,10 @@ async def analyze_contract(
         # 6. Chunk the extracted pages
         chunks = chunk_pages(pages)
 
-        # 7. Retrieve top-4 chunks per risk query
+        # 7. Retrieve top-4 chunks per risk query (CPU-intensive ML embeddings offloaded to thread)
         query_to_risk = {q: name for name, q in RETRIEVAL_QUERIES.items()}
-        retrieved_by_query = retrieve_chunks(
-            chunks, list(RETRIEVAL_QUERIES.values()), top_k=4
+        retrieved_by_query = await asyncio.to_thread(
+            retrieve_chunks, chunks, list(RETRIEVAL_QUERIES.values()), 4
         )
         retrieved: dict[str, list[dict]] = {
             query_to_risk[query]: hits
@@ -303,7 +303,9 @@ async def analyze_contract(
         else:
             try:
                 async with analysis_semaphore:
-                    findings = run_analysis(pages, context_chunks_by_risk=retrieved)
+                    findings = await asyncio.to_thread(
+                        run_analysis, pages, context_chunks_by_risk=retrieved
+                    )
                 notice = None
             except RuntimeError as exc:
                 err_msg = str(exc)

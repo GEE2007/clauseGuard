@@ -1,7 +1,21 @@
 from extract import extract_pages, chunk_pages
+import threading
 from sentence_transformers import SentenceTransformer
 import faiss
 import numpy as np
+
+_embedding_model: SentenceTransformer | None = None
+_model_lock = threading.Lock()
+
+
+def get_embedding_model() -> SentenceTransformer:
+    """Return the cached SentenceTransformer model, initializing lazily with thread safety."""
+    global _embedding_model
+    if _embedding_model is None:
+        with _model_lock:
+            if _embedding_model is None:
+                _embedding_model = SentenceTransformer("all-MiniLM-L6-v2")
+    return _embedding_model
 
 
 def retrieve_chunks(
@@ -13,7 +27,7 @@ def retrieve_chunks(
     if not chunks:
         return {query: [] for query in queries}
 
-    model = SentenceTransformer("all-MiniLM-L6-v2")
+    model = get_embedding_model()
 
     # Embed the contract chunks once
     chunk_texts = [chunk["text"] for chunk in chunks]

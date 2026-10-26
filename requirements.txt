@@ -1,8 +1,11 @@
-
+fastapi>=0.115.0
+uvicorn
+python-multipart
 google-genai
 pdfplumber
-python-dotenv
+faiss-cpu
+sentence-transformers
+numpy
 pydantic
-streamlit
-fastapi>=0.115.0
-
+python-dotenv
+httpx

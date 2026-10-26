@@ -595,3 +595,128 @@ def test_safe_handling_of_malformed_pdf_no_traceback(client):
     assert "Traceback" not in detail
     assert "pdfminer" not in detail
     assert "File \"" not in detail
+
+
+def test_async_analysis_offloaded_to_thread(client, sample_pdf_bytes, monkeypatch):
+    """Verify that run_analysis is executed off the event loop in a worker thread."""
+    import threading
+    caller_thread_id = threading.get_ident()
+    execution_thread_ids = []
+
+    def tracking_analysis(pages, context_chunks_by_risk=None):
+        execution_thread_ids.append(threading.get_ident())
+        return analyze.build_fake_findings(pages, context_chunks_by_risk=context_chunks_by_risk)
+
+    monkeypatch.setattr(main, "run_analysis", tracking_analysis)
+
+    response = client.post(
+        "/analyze?fake_mode=false",
+        files={"file": ("example.pdf", sample_pdf_bytes, "application/pdf")},
+    )
+    assert response.status_code == 200
+    assert len(execution_thread_ids) == 1
+    # In asyncio.to_thread, the execution thread ID must differ from the calling event loop thread
+    assert execution_thread_ids[0] != caller_thread_id
+
+
+# ---------------------------------------------------------------------------
+# 12. Embedding Model Singleton & Concurrency Tests
+# ---------------------------------------------------------------------------
+
+def test_embedding_model_singleton_reuses_instance(monkeypatch):
+    """Verify that get_embedding_model reuses a single cached model across repeated calls."""
+    import retrieve
+
+    init_count = 0
+
+    class MockSentenceTransformer:
+        def __init__(self, model_name):
+            nonlocal init_count
+            init_count += 1
+            self.model_name = model_name
+
+    saved_model = retrieve._embedding_model
+    retrieve._embedding_model = None
+    try:
+        monkeypatch.setattr(retrieve, "SentenceTransformer", MockSentenceTransformer)
+
+        m1 = retrieve.get_embedding_model()
+        m2 = retrieve.get_embedding_model()
+        m3 = retrieve.get_embedding_model()
+
+        assert init_count == 1
+        assert m1 is m2
+        assert m2 is m3
+        assert m1.model_name == "all-MiniLM-L6-v2"
+    finally:
+        retrieve._embedding_model = saved_model
+
+
+def test_embedding_model_concurrent_initialization(monkeypatch):
+    """Verify that concurrent calls to get_embedding_model from multiple threads create exactly one instance."""
+    import concurrent.futures
+    import threading
+    import time
+    import retrieve
+
+    init_counter = 0
+    counter_lock = threading.Lock()
+
+    class DelayedMockSentenceTransformer:
+        def __init__(self, model_name):
+            nonlocal init_counter
+            time.sleep(0.01)  # Simulate initialization delay to expose race conditions
+            with counter_lock:
+                init_counter += 1
+            self.model_name = model_name
+
+    saved_model = retrieve._embedding_model
+    retrieve._embedding_model = None
+    try:
+        monkeypatch.setattr(retrieve, "SentenceTransformer", DelayedMockSentenceTransformer)
+
+        with concurrent.futures.ThreadPoolExecutor(max_workers=10) as executor:
+            futures = [executor.submit(retrieve.get_embedding_model) for _ in range(10)]
+            results = [f.result() for f in futures]
+
+        assert init_counter == 1
+        assert len(set(id(r) for r in results)) == 1
+    finally:
+        retrieve._embedding_model = saved_model
+
+
+def test_retrieve_chunks_reuses_cached_model(monkeypatch):
+    """Verify that retrieve_chunks reuses the cached singleton across separate calls."""
+    import numpy as np
+    import retrieve
+
+    call_count = 0
+
+    class MockEncoderModel:
+        def __init__(self, model_name):
+            nonlocal call_count
+            call_count += 1
+            self.model_name = model_name
+
+        def encode(self, texts):
+            # Return dummy 384-dimensional float32 embeddings
+            return np.ones((len(texts), 384), dtype="float32")
+
+    saved_model = retrieve._embedding_model
+    retrieve._embedding_model = None
+    try:
+        monkeypatch.setattr(retrieve, "SentenceTransformer", MockEncoderModel)
+
+        chunks_a = [{"text": "First clause text", "page": 1, "pages": [1]}]
+        chunks_b = [{"text": "Second clause text", "page": 2, "pages": [2]}]
+
+        res_a = retrieve.retrieve_chunks(chunks_a, ["Query 1"])
+        res_b = retrieve.retrieve_chunks(chunks_b, ["Query 2"])
+
+        assert call_count == 1
+        assert "Query 1" in res_a
+        assert "Query 2" in res_b
+        assert len(res_a["Query 1"]) == 1
+        assert len(res_b["Query 2"]) == 1
+    finally:
+        retrieve._embedding_model = saved_model
