@@ -246,6 +246,7 @@ CONTRACT CONTEXT:
         try:
             response = generate_with_retries(FALLBACK_MODEL, prompt)
         except (errors.ServerError, httpx.TransportError) as fallback_error:
+            print(f"Fallback model {FALLBACK_MODEL} failed after retries: {fallback_error}")
             raise RuntimeError(
                 "Contract analysis failed: both Gemini models remained "
                 "unavailable after retries. Please try again later."
