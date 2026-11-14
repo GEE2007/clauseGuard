@@ -15,31 +15,33 @@ ClauseGuard is an AI-assisted contract risk reviewer. Upload a text-based PDF co
 ```text
 PDF upload
   └── Extract text per page (pdfplumber)
-      └── Split into clause-aware chunks (heading detection, max 3000 characters)
-          └── Embed chunks (FastEmbed, all-MiniLM-L6-v2) and index (FAISS)
-              └── Retrieve top 4 chunks for each risk category
+      └── Split into section/heading-based chunks (max 3,000 characters, zero overlap)
+          └── Embed chunks (FastEmbed, all-MiniLM-L6-v2, ONNX Runtime) and index (FAISS)
+              └── Retrieve top 4 chunks for each risk category (cosine similarity via IndexFlatIP)
                   └── Gemini analyzes each risk using retrieved chunks
-                      └── Verify quotes against extracted PDF text
+                      └── Deterministic quote verification (Python whitespace normalization)
                           └── Return a scorecard with verified findings
 ```
 
 ## Design Decisions
 
-- **Retrieval instead of full-contract prompts:** Only the most relevant chunks are sent to the model, keeping prompts smaller. In an offline evaluation across 20 contract-category pairs from 5 held-out contracts, the correct chunk appeared in the top 4 for 9 of the 10 positive cases (90%). The denominator includes only cases where an operative adverse clause was present and therefore had a target to retrieve. This result applies only to the existing evaluation set and does not guarantee that relevant clauses will always be retrieved.
-- **Quote verification:** The model must quote the contract. The backend normalizes whitespace and checks whether the quote appears in the extracted text, checking the reported page first and then other pages. If the quote is found on another page, the reported page is corrected. Only verified findings are counted in the scorecard.
-- **Evaluation reproducibility:** The evaluation script and ground-truth files are local development files and are not included in the committed repository.
+- **Retrieval instead of full-contract prompts:** Only the most relevant chunks are sent to the model, keeping prompts smaller.
+  - **Offline retrieval evaluation:** Across 20 contract-category pairs from 5 held-out contracts, the target risk clause appeared in the top 4 chunks for 9 of the 10 positive cases (90.0% hit rate) with zero Gemini API calls. The single retrieval miss was `payment_terms` in `General Terms v1.0 (HTML) - GOV.UK.pdf`, where operative set-off clauses (4.11 and 4.12) ranked 5th because two Table of Contents micro-chunks occupied ranks 3 and 4. (The denominator includes only cases where an operative adverse clause was present.)
+  - **Separate live model evaluation:** In a separate end-to-end evaluation using Gemini on retrieved chunks, the model produced 9 True Positives, 1 False Negative, 2 False Positives, and 8 True Negatives. The single False Negative was `liability` in the same GOV.UK contract, where the uncapped indemnity clause was retrieved at rank 1 but Gemini failed to flag it. Furthermore, some results (rows 10–13) were served from a local cache, so fresh-model performance across the complete set is not established. Retrieval recall must never be combined with or called end-to-end model accuracy.
+- **Deterministic quote verification:** Quote verification is a deterministic Python whitespace-normalized substring check, not LLM self-correction or semantic verification. The model must quote the contract text verbatim. The backend checks the reported page first, searches other pages if needed, corrects the reported page number when found elsewhere, and excludes unverified findings from the scorecard.
+- **Evaluation reproducibility:** The offline retrieval evaluation script and ground-truth files are local development artifacts and are not included in the committed repository.
 - **Simulated mode:** `fake_mode=true` runs the pipeline with deterministic synthetic findings and no Gemini calls. Results are clearly labelled as simulated.
 - **Safeguards:** 20 MB file-size limit, 30-page limit, PDF magic-byte validation, scanned-PDF rejection, per-IP rate limiting, and a cap on concurrent analyses.
 
 ## Tech Stack
 
-| Layer       | Technology                                                  |
-| ----------- | ----------------------------------------------------------- |
-| Frontend    | React 19, Vite, React Router; deployed on Vercel            |
-| Backend     | FastAPI, Uvicorn; deployed on Render                        |
-| PDF parsing | pdfplumber                                                  |
-| Retrieval   | FastEmbed + FAISS (`IndexFlatIP` with L2-normalized vectors) |
-| LLM         | Google Gemini via the `google-genai` SDK                    |
+| Layer       | Technology                                                                                           |
+| ----------- | ---------------------------------------------------------------------------------------------------- |
+| Frontend    | React 19, Vite, React Router; deployed on Vercel                                                     |
+| Backend     | FastAPI, Uvicorn; deployed on Render                                                                 |
+| PDF parsing | pdfplumber                                                                                           |
+| Retrieval   | FastEmbed (all-MiniLM-L6-v2, ONNX Runtime) + FAISS (`IndexFlatIP` with L2-normalized vectors for exact cosine similarity) |
+| LLM         | Google Gemini via the `google-genai` SDK                                                             |
 
 ## Run Locally
 
@@ -109,9 +111,9 @@ pip install pytest
 pytest
 ```
 
-The current local test suite reports 75 passed, 7 warnings. It includes mocked tests for Gemini retry and fallback behavior. Passing mocked tests verifies the tested code paths; it does not guarantee that external Gemini requests will always succeed.
+The current local test suite reports 75 passed, 7 warnings. It runs offline using pytest with mocked Gemini API calls and synthetic fixtures.
 
-Quote verification is implemented, but dedicated unit tests for its edge cases are not yet included in the test suite.
+Quote verification is implemented as deterministic Python whitespace-normalized string matching, but there are no dedicated unit tests for its edge cases (such as whitespace normalization, cross-page quotes, fallback page correction, or scorecard exclusion). Passing mocked tests verifies internal application paths; it does not guarantee that external Gemini requests will always succeed.
 
 ## Configuration
 
@@ -164,7 +166,7 @@ The current Render service configuration uses:
 
 Configure the required environment variables, including `GEMINI_API_KEY` and `CORS_ORIGINS`.
 
-The free-tier instance used during development had a 512 MB RAM limit. This influenced the switch from PyTorch-based SentenceTransformers to FastEmbed to reduce the embedding stack's memory footprint.
+The free-tier instance used during development had a 512 MB RAM limit. This prompted the migration from PyTorch-based SentenceTransformers to FastEmbed with ONNX Runtime to avoid out-of-memory crashes during deployment.
 
 ### Frontend — Vercel
 
@@ -193,7 +195,7 @@ Model availability, demand, and quota can change. A model that works in one envi
 
 ## Project History and Lessons
 
-1. **Memory constraints during deployment:** The original SentenceTransformers/PyTorch embedding stack contributed to memory pressure on Render's 512 MB instance. Switching to FastEmbed reduced the embedding stack's memory footprint. Retrieval evaluation remained at 9/10 among the 10 positive cases in the existing evaluation set.
+1. **Memory constraints during deployment:** The original SentenceTransformers and PyTorch dependency caused memory-related deployment failures and OOM crashes on Render's 512 MB free tier. Migrating to FastEmbed running on ONNX Runtime eliminated the heavy PyTorch dependency and reduced embedding memory overhead, allowing the service to run stably. (Historical resident set size (RSS) was not formally logged, so exact memory figures and percentage reductions are not claimed.) Retrieval evaluation hit rate remained 9/10 among the 10 positive cases in the held-out offline retrieval evaluation.
 2. **Gemini availability errors:** During development, direct requests to `gemini-3.8-flash` returned HTTP 503 (high demand), while `gemini-3.5-flash-lite` returned HTTP 200 with the tested API key. The model order was changed, and a real PDF analysis subsequently succeeded through the deployed API.
 3. **Testing external dependencies:** A successful Playground request does not guarantee that the deployed API key, model, quota, and runtime will behave identically. Test the actual deployed endpoint and log retry, fallback-entry, and fallback-failure decisions.
 4. **Unresolved production logging behavior:** Some earlier production failures did not show the expected retry/fallback log messages. Python output buffering was considered a possible explanation, but this was not conclusively verified. Setting `PYTHONUNBUFFERED=1` on Render is a low-cost way to make logs appear promptly; it does not establish or fix the underlying cause of the earlier failures.
@@ -201,10 +203,10 @@ Model availability, demand, and quota can change. A model that works in one envi
 ## Known Limitations
 
 - **Not legal advice:** Findings are informational and should be reviewed by a qualified professional.
-- **Retrieval can miss clauses:** The model only sees the chunks retrieved for each risk category. The 9/10 result measures retrieval among 10 positive cases in a small evaluation set. It does not guarantee that relevant clauses will always be found.
+- **Retrieval can miss clauses:** The model only evaluates the chunks retrieved for each risk category. The 9/10 result measures Stage 1 offline retrieval recall among 10 positive cases in an evaluation set, not end-to-end classification accuracy. It does not guarantee that relevant clauses will always be retrieved.
 - **Model quality comparison is incomplete:** The lighter primary model has not been comprehensively compared against the fallback model on a representative contract evaluation set.
 - **Text-based PDFs only:** Scanned/image-only PDFs are not supported. The application has a 30-page limit and a 20 MB file-size limit.
-- **Quote-verification testing:** Quote verification is implemented, but dedicated unit tests for edge cases such as fallback-page correction and unverified-finding exclusion are still needed.
+- **Quote-verification testing:** Quote verification is implemented via deterministic Python whitespace-normalized string matching, but dedicated unit tests for edge cases such as cross-page quotes, fallback-page correction, and unverified-finding exclusion are not yet present in the test suite.
 - **Caching and sensitive data:** When caching is enabled, findings — including contract quotes — may be stored on the server's local disk. Avoid uploading confidential or personally identifiable contracts to the public demo.
 - **Cold starts:** Render's free tier may sleep when idle. A cold start can make the first request slower, including time spent downloading the embedding model.
 - **Unpinned dependencies:** Dependencies in `requirements.txt` are not pinned. Before a future redeployment after a long pause, test and pin compatible versions.
