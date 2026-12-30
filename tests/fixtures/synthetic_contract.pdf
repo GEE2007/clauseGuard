@@ -1,0 +1,117 @@
+%PDF-1.4
+1 0 obj
+<< /Type /Catalog /Pages 2 0 R >>
+endobj
+2 0 obj
+<< /Type /Pages /Kids [5 0 R 7 0 R 9 0 R 11 0 R] /Count 4 >>
+endobj
+3 0 obj
+<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>
+endobj
+4 0 obj
+<< /Length 576 >>
+stream
+BT
+/F1 11 Tf
+50 750 Td
+16 TL
+(SYNTHETIC TEST AGREEMENT \\(FICTIONAL FIXTURE\\)) Tj
+T* (This completely fictional agreement is used solely for automated testing.) Tj
+T* (1. Parties) Tj
+T* (Alpha Example Corp and Beta Fictional LLC enter into this test agreement.) Tj
+T* (2. Scope of Services) Tj
+T* (Beta Fictional LLC will deliver placeholder widgets for automated test runs.) Tj
+T* (3. Term) Tj
+T* (This agreement begins on January 1, 2099 and continues for twelve months.) Tj
+T* (4. Renewal) Tj
+T* (This agreement does not automatically renew without written consent.) Tj
+ET
+endstream
+endobj
+5 0 obj
+<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 3 0 R >> >> /Contents 4 0 R >>
+endobj
+6 0 obj
+<< /Length 581 >>
+stream
+BT
+/F1 11 Tf
+50 750 Td
+16 TL
+(5. Compensation) Tj
+T* (Alpha Example Corp will pay a fictional fee of 1000 test units per milestone.) Tj
+T* (6. Invoicing and Payment) Tj
+T* (Invoices are payable within thirty calendar days of receipt in test mode.) Tj
+T* (7. Late Charges) Tj
+T* (No late payment penalties apply in this synthetic contract fixture.) Tj
+T* (8. Termination) Tj
+T* (Either party may terminate this test agreement on thirty days written notice.) Tj
+T* (9. Effect of Termination) Tj
+T* (Upon termination, accrued fictional fees for completed milestones remain due.) Tj
+ET
+endstream
+endobj
+7 0 obj
+<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 3 0 R >> >> /Contents 6 0 R >>
+endobj
+8 0 obj
+<< /Length 595 >>
+stream
+BT
+/F1 11 Tf
+50 750 Td
+16 TL
+(10. Confidentiality) Tj
+T* (Both fictional parties agree to treat test payloads as confidential data.) Tj
+T* (11. Intellectual Property) Tj
+T* (All synthetic deliverables created for testing remain with Alpha Example Corp.) Tj
+T* (12. Warranties) Tj
+T* (Each party warrants only that this fixture contains no real contract text.) Tj
+T* (13. Limitation of Liability) Tj
+T* (Total liability under this synthetic fixture is capped at 1000 test units.) Tj
+T* (14. Indemnification) Tj
+T* (Neither fictional party assumes uncapped third-party indemnification here.) Tj
+ET
+endstream
+endobj
+9 0 obj
+<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 3 0 R >> >> /Contents 8 0 R >>
+endobj
+10 0 obj
+<< /Length 352 >>
+stream
+BT
+/F1 11 Tf
+50 750 Td
+16 TL
+(15. Governing Law) Tj
+T* (This fictional agreement is governed by the laws of Testlandia.) Tj
+T* (16. Dispute Resolution) Tj
+T* (Any disputes in this fixture will be resolved through friendly mock review.) Tj
+T* (17. Entire Agreement) Tj
+T* (This document constitutes the entire synthetic agreement for pytest runs.) Tj
+ET
+endstream
+endobj
+11 0 obj
+<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 3 0 R >> >> /Contents 10 0 R >>
+endobj
+xref
+0 12
+0000000000 65535 f 
+0000000009 00000 n 
+0000000058 00000 n 
+0000000134 00000 n 
+0000000204 00000 n 
+0000000831 00000 n 
+0000000957 00000 n 
+0000001589 00000 n 
+0000001715 00000 n 
+0000002361 00000 n 
+0000002487 00000 n 
+0000002891 00000 n 
+trailer
+<< /Size 12 /Root 1 0 R >>
+startxref
+3019
+%%EOF

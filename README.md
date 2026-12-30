@@ -45,7 +45,7 @@ PDF upload
 
 ## Evaluation & Benchmark Results
 
-The pipeline was evaluated against a held-out benchmark of 5 commercial and public-sector contract PDFs comprising 20 labeled contract-category pairs (10 positive risk cases, 10 negative cases) under a written labeling rubric (local file). Ground-truth labels were created by one person and were not independently reviewed.
+The pipeline was evaluated against a benchmark of 5 commercial and public-sector contract PDFs comprising 20 labeled contract-category pairs (10 positive risk cases, 10 negative cases) under a written labeling rubric (local file). Ground-truth labels were created by one person and were not independently reviewed.The liability query was changed after labelling, so these are not clean held-out results.
 
 ### Stage 1: Retrieval Performance (FastEmbed + FAISS)
 
@@ -58,7 +58,7 @@ Stage 1 evaluates whether the operative adverse risk clause was captured in the 
 | **Multi-Chunk Document Hit Rate** | **87.5% (7 / 8)** | Short contracts (under 3,000 characters, such as the one-page Freelance Writer sample) become a single chunk, so top-4 retrieval is trivially a hit. Across multi-chunk contracts requiring semantic filtering, the top-4 retrieval hit rate was 7/8. |
 | **SentenceTransformers Baseline Parity** | **90.0% (9 / 10)** | Matches the historical SentenceTransformers 9/10 hit rate on the identical evaluation set. |
 
-- **Analysis of the Single Retrieval Miss:** In `General Terms v1.0 (HTML) - GOV.UK.pdf` (yielding 244 chunks, evaluated offline without the application's 30-page upload cap), the target payment set-off clauses (Clauses 4.11 & 4.12) ranked **#5** (FastEmbed cosine similarity 0.4269; historical SentenceTransformers similarity 0.4190). Standalone Table of Contents micro-chunks (`"4. Pricing and payments"`) on pages 1 and 7 scored 0.4365 in SentenceTransformers, occupying ranks #3 and #4 and narrowly pushing the operative clause out of the top 4. (Additionally, in the liability query for this document, two of the four retrieved slots were occupied by short fragments of 66 and 141 characters).
+- **Analysis of the Single Retrieval Miss:** In `General Terms v1.0 (HTML) - GOV.UK.pdf` (yielding 244 chunks, evaluated offline without the application's 30-page upload cap), the Buyer's payment set-off clause (**Clause 4.9**, page 8) ranked **#5** (FastEmbed cosine similarity 0.4269; historical SentenceTransformers similarity 0.4190). Standalone micro-chunks (`"4. Pricing and payments"`) on page 1 (Table of Contents) and page 7 (section heading) scored 0.4365, occupying ranks #3 and #4 and narrowly pushing Clause 4.9 out of the top 4. *(Note: This ground-truth label was corrected after the evaluation from misnumbered Clauses 4.11 & 4.12 with cross-contract wording to the exact PDF text of Clauses 4.9 & 4.11.)* (Additionally, in the liability query for this document, two of the four retrieved slots were occupied by short fragments of 66 and 141 characters).
 
 ### Stage 2: Risk Classification Performance (`gemini-3.8-flash`)
 

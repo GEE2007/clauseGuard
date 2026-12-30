@@ -270,11 +270,11 @@ class TestBackwardCompat:
 
 
 # ---------------------------------------------------------------------------
-# 8. Smoke test against the real sample PDF (requires sample_contracts/example.pdf)
+# 8. Smoke test against the synthetic contract PDF fixture
 # ---------------------------------------------------------------------------
 
 class TestSamplePDF:
-    PDF_PATH = "sample_contracts/example.pdf"
+    PDF_PATH = "tests/fixtures/synthetic_contract.pdf"
 
     @pytest.fixture(autouse=True)
     def skip_if_missing(self):

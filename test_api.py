@@ -20,9 +20,9 @@ def client():
 
 @pytest.fixture
 def sample_pdf_bytes():
-    """Reads bytes from the project's sample contract PDF."""
-    pdf_path = Path("sample_contracts/example.pdf")
-    assert pdf_path.exists(), "sample_contracts/example.pdf must exist for tests"
+    """Reads bytes from the synthetic test fixture contract PDF."""
+    pdf_path = Path("tests/fixtures/synthetic_contract.pdf")
+    assert pdf_path.exists(), "tests/fixtures/synthetic_contract.pdf must exist for tests"
     return pdf_path.read_bytes()
 
 
