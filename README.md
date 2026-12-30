@@ -49,11 +49,11 @@ The pipeline was evaluated against a benchmark of 5 commercial and public-sector
 
 ### Stage 1: Retrieval Performance (FastEmbed + FAISS)
 
-Stage 1 evaluates whether the operative adverse risk clause was captured in the top 4 retrieved chunks (`top_k=4`) with zero Gemini API calls.
+Stage 1 evaluates whether **at least one** labelled adverse risk clause (not necessarily all labelled clauses for a row) was captured in the top 4 retrieved chunks (`top_k=4`) with zero Gemini API calls.
 
 | Metric | Result | Evaluation Context |
 | :--- | :---: | :--- |
-| **Top-4 Retrieval Hit Rate (Manual Review)** | **90.0% (9 / 10)** | Manually verified against ground-truth clauses across all 10 positive cases. |
+| **Top-4 Retrieval Hit Rate (Manual Review)** | **90.0% (9 / 10)** | Manually verified under the "at least one labelled clause" rule across all 10 positive cases. If the GOV.UK `liability` row instead requires the Supplier uncapped indemnity clauses (`14.5` at rank #10 / `10.5` at rank #23) rather than `14.4` (rank #1), the score is **8/10 (80.0%)**. |
 | **Automated Heuristic Script Score** | **70.0% (7 / 10)** | The evaluation script's 8-word shingle matcher flagged 2 hits as misses because ground-truth excerpts were paraphrased or contained ellipses; manual inspection confirmed both target clauses were in top-4 chunks. |
 | **Multi-Chunk Document Hit Rate** | **87.5% (7 / 8)** | Short contracts (under 3,000 characters, such as the one-page Freelance Writer sample) become a single chunk, so top-4 retrieval is trivially a hit. Across multi-chunk contracts requiring semantic filtering, the top-4 retrieval hit rate was 7/8. |
 | **SentenceTransformers Baseline Parity** | **90.0% (9 / 10)** | Matches the historical SentenceTransformers 9/10 hit rate on the identical evaluation set. |
@@ -78,13 +78,15 @@ Stage 2 evaluates whether Gemini correctly classified adverse risks and extracte
 | **Actual Positive (10)** | **TP = 9** | **FN = 1** |
 | **Actual Negative (10)** | **FP = 2** | **TN = 8** |
 
-- **False Negative (1 case):** In `General Terms v1.0 (HTML) - GOV.UK.pdf`, the rank-1 retrieved chunk (similarity 0.6287) contained clause 14.4, listing management-charge default liabilities among uncapped liabilities alongside standard carve-outs (death, personal injury, fraud). Gemini returned "no risk detected". This label is debatable: the model may have reasonably interpreted the list as standard statutory and default carve-outs rather than an actionable commercial indemnity risk.
+- **False Negative (1 case):** In `General Terms v1.0 (HTML) - GOV.UK.pdf`, the rank-1 retrieved chunk (similarity 0.6287, page 23) contained Clause `14.4`, listing the Management Charge / Default Management Charge obligation (`14.4.4`) among mutual carve-outs alongside death, personal injury, bribery, fraud, and non-excludable liability. **Gemini never received the Supplier-only uncapped indemnity clause (`14.5`, rank #10) or the IPR Claim indemnity (`10.5`, rank #23).** Gemini returned "no risk detected" — so either the model treated `14.4` as standard carve-outs (making the `14.4` label debatable), or the stronger uncapped-indemnity risk (`14.5` / `10.5`) was a retrieval miss that never reached the model.
 - **False Positives (2 cases):** Gemini flagged termination risks in two agreements where no unilateral risk existed:
   - *Digital publication agreement (`Sample Contract_ On-line publication (2) _ Kernochan.pdf`):* Mutual breach-and-cure clause with a 30-day cure period, flagged as low severity.
   - *Freelance contract template (`Sample-freelance-contract.pdf`):* Clause allowing both parties to end, change, or extend the agreement through a signed written agreement, flagged as medium severity.
 - **Evaluation Caveats:**
   - Stage 2 was executed on October 24–25, prior to the FastEmbed migration, using the chunks retrieved at that time.
   - The four Freelance Writer rows were evaluated using cached responses; fresh API performance across the complete set without local caching has not been established.
+  - Three GOV.UK ground-truth rows were corrected after the evaluation to match the exact PDF text and clause numbers: `termination` (Clauses `13.2.1` & `13.2.2`, swapped 30/90-day notice periods), `liability` (separated `14.4` mutual carve-outs/Management Charge from `14.5` Supplier uncapped indemnities and `10.5` IPR Claim indemnity; removed non-existent `14.2.4` and Clause `11`), and `payment_terms` (Clauses `4.9` & `4.11`, removed non-existent `4.12` and cross-contract wording).
+  - The `liability` retrieval query in `analyze.py` was expanded **after** the initial labelling/rubric date (commit `73e0b6c`, October 26, 2026) to add legal fees, attorney fees, litigation expenses, and enforcement-cost reimbursement terms.
   - Ground-truth labels were created by one person and were not independently reviewed.
   - The offline retrieval evaluation script (`run_fastembed_retrieval_eval.py`), ground-truth dataset (`ground_truth_heldout.csv`), and labeling rubric (`ground_truth_rubric.md`) are committed in the repository; raw evaluation prediction logs and live evaluation run caches remain local.
   - Retrieval recall must never be combined with or called end-to-end model accuracy.
