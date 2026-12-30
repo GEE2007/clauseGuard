@@ -45,7 +45,7 @@ PDF upload
 
 ## Evaluation & Benchmark Results
 
-The pipeline was evaluated against a benchmark of 5 commercial and public-sector contract PDFs comprising 20 labeled contract-category pairs (10 positive risk cases, 10 negative cases) under a written labeling rubric (local file). Ground-truth labels were created by one person and were not independently reviewed.The liability query was changed after labelling, so these are not clean held-out results.
+The pipeline was evaluated against a benchmark of 5 commercial and public-sector contract PDFs comprising 20 labeled contract-category pairs (10 positive risk cases, 10 negative cases) under a written labeling rubric (`ground_truth_rubric.md`). Ground-truth labels were created by one person and were not independently reviewed. The liability query was changed after labelling, so these are not clean held-out results.
 
 ### Stage 1: Retrieval Performance (FastEmbed + FAISS)
 
@@ -54,7 +54,7 @@ Stage 1 evaluates whether **at least one** labelled adverse risk clause (not nec
 | Metric | Result | Evaluation Context |
 | :--- | :---: | :--- |
 | **Top-4 Retrieval Hit Rate (Manual Review)** | **90.0% (9 / 10)** | Manually verified under the "at least one labelled clause" rule across all 10 positive cases. If the GOV.UK `liability` row instead requires the Supplier uncapped indemnity clauses (`14.5` at rank #10 / `10.5` at rank #23) rather than `14.4` (rank #1), the score is **8/10 (80.0%)**. |
-| **Automated Heuristic Script Score** | **70.0% (7 / 10)** | The evaluation script's 8-word shingle matcher flagged 2 hits as misses because ground-truth excerpts were paraphrased or contained ellipses; manual inspection confirmed both target clauses were in top-4 chunks. |
+| **Automated Heuristic Script Score** | **80.0% (8 / 10)** | After correcting the GOV.UK labels to exact PDF text, the evaluation script's 8-word shingle matcher flagged 1 hit (`Freelance Writer / payment_terms`) as a miss because its ground-truth excerpt was paraphrased; manual inspection confirmed it is in the single-chunk document at rank #1. |
 | **Multi-Chunk Document Hit Rate** | **87.5% (7 / 8)** | Short contracts (under 3,000 characters, such as the one-page Freelance Writer sample) become a single chunk, so top-4 retrieval is trivially a hit. Across multi-chunk contracts requiring semantic filtering, the top-4 retrieval hit rate was 7/8. |
 | **SentenceTransformers Baseline Parity** | **90.0% (9 / 10)** | Matches the historical SentenceTransformers 9/10 hit rate on the identical evaluation set. |
 
@@ -159,7 +159,7 @@ pip install pytest
 pytest
 ```
 
-The test suite contains 81 tests across `test_api.py` (31), `test_extract.py` (44), and `test_analysis.py` (6), reporting 81 passed, 7 warnings. It runs offline using pytest with mocked Gemini API calls and synthetic fixtures. Six dedicated unit tests in `test_analysis.py` verify core quote-verification behaviors (exact matches, whitespace normalization, fabricated quote rejection, fallback page correction, empty quotes, and non-risk skipping). Dedicated unit tests for scorecard filtering (verifying that unverified findings are excluded from the risk score) remain a pending improvement. Passing mocked tests verifies internal application paths; it does not guarantee that external Gemini requests will always succeed.
+The test suite contains 81 tests across `test_api.py` (31), `test_extract.py` (44), and `test_analysis.py` (6), reporting 81 passed. It runs offline using pytest with mocked Gemini API calls and synthetic fixtures. Six dedicated unit tests in `test_analysis.py` verify core quote-verification behaviors (exact matches, whitespace normalization, fabricated quote rejection, fallback page correction, empty quotes, and non-risk skipping). Dedicated unit tests for scorecard filtering (verifying that unverified findings are excluded from the risk score) remain a pending improvement. Passing mocked tests verifies internal application paths; it does not guarantee that external Gemini requests will always succeed.
 
 ## Configuration
 
@@ -261,7 +261,7 @@ Model availability, demand, and quota can change. A model that works in one envi
 
 ## Future Improvements
 
-- Expand the held-out evaluation set and compare primary/fallback model outputs.
+- Expand the evaluation set and compare primary/fallback model outputs.
 - Add focused unit tests for scorecard filtering of unverified findings.
 - Add regression tests for more retrieval misses and quote-verification edge cases.
 - Pin and periodically test dependency versions before redeployment.
